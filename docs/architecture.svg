@@ -67,27 +67,27 @@
   <text class="row" x="52" y="222">接入</text>
   <rect class="box" x="104" y="188" width="260" height="58" rx="10"/>
   <text class="t" x="118" y="212">iMessage 渠道</text>
-  <text class="f" x="350" y="212" text-anchor="end">imessage.py</text>
+  <text class="f" x="350" y="212" text-anchor="end">channels/</text>
   <text class="s" x="118" y="232">只读「信息」数据库 · AppleScript 发送</text>
   <rect class="box" x="380" y="188" width="260" height="58" rx="10"/>
   <text class="t" x="394" y="212">HTTP 接口和网页</text>
-  <text class="f" x="626" y="212" text-anchor="end">server.py</text>
+  <text class="f" x="626" y="212" text-anchor="end">runtime/server.py</text>
   <text class="s" x="394" y="232">同一个进程里起心跳和 iMessage 线程</text>
   <rect class="box" x="656" y="188" width="260" height="58" rx="10"/>
   <text class="t" x="670" y="212">命令行</text>
-  <text class="f" x="902" y="212" text-anchor="end">cli.py</text>
+  <text class="f" x="902" y="212" text-anchor="end">cli/</text>
   <text class="s" x="670" y="232">终端聊天 · 装成后台服务</text>
 
   <!-- 主线 -->
   <text class="row" x="52" y="307">主线</text>
   <rect class="main" x="104" y="260" width="398" height="84" rx="10"/>
   <text x="118" y="286"><tspan class="main-t">对话</tspan><tspan class="s" dx="10">你说话时</tspan></text>
-  <text class="f" x="488" y="286" text-anchor="end">chat.py</text>
-  <text class="flow" x="118" y="309">拼上下文 → 模型调工具 → 程序执行 → 核对 → 回复</text>
+  <text class="f" x="488" y="286" text-anchor="end">agent/chat.py</text>
+  <text class="flow" x="118" y="309">先读这句话 → 要办事才调工具 → 程序执行 → 把话说出来 → 核对</text>
   <text class="s" x="118" y="329">办没办成由程序说了算，说「办好了」要对得上改动</text>
   <rect class="main" x="518" y="260" width="398" height="84" rx="10"/>
   <text x="532" y="286"><tspan class="main-t">心跳</tspan><tspan class="s" dx="10">没人说话时</tspan></text>
-  <text class="f" x="902" y="286" text-anchor="end">heartbeat.py · jobs.py</text>
+  <text class="f" x="902" y="286" text-anchor="end">scheduler/</text>
   <text class="flow" x="532" y="309">到期提醒 · 早报 · 追问 · 收信 · 日历同步 · 每晚汇总</text>
   <text class="s" x="532" y="329">没任务到点时不调模型、不联网</text>
 
@@ -95,7 +95,7 @@
   <text class="row" x="52" y="522">能力</text>
   <rect class="box" x="104" y="358" width="194" height="72" rx="10"/>
   <text class="t" x="116" y="381">时间</text>
-  <text class="f" x="116" y="399">timeparse.py</text>
+  <text class="f" x="116" y="399">agenda/timeparse.py</text>
   <text class="s" x="116" y="417">日期一律由程序算</text>
   <rect class="box" x="310" y="358" width="194" height="72" rx="10"/>
   <text class="t" x="322" y="381">提醒和追问</text>
@@ -103,7 +103,7 @@
   <text class="s" x="322" y="417">到点叫你 · 没回音问一次</text>
   <rect class="box" x="516" y="358" width="194" height="72" rx="10"/>
   <text class="t" x="528" y="381">记忆和检索</text>
-  <text class="f" x="528" y="399">memory.py · retrieve.py</text>
+  <text class="f" x="528" y="399">store.py · retrieve.py</text>
   <text class="s" x="528" y="417">三层 · 按字面和按意思找</text>
   <rect class="box" x="722" y="358" width="194" height="72" rx="10"/>
   <text class="t" x="734" y="381">约定</text>
@@ -131,7 +131,7 @@
   <text class="s" x="116" y="581">硬规则 → 模型 → 把关</text>
   <rect class="box" x="310" y="522" width="194" height="72" rx="10"/>
   <text class="t" x="322" y="545">语音和图片</text>
-  <text class="f" x="322" y="563">media.py · asr.py</text>
+  <text class="f" x="322" y="563">attachments.py · asr.py</text>
   <text class="s" x="322" y="581">转成文字和 JPEG</text>
   <rect class="box" x="516" y="522" width="194" height="72" rx="10"/>
   <text class="t" x="528" y="545">上网查</text>
@@ -162,7 +162,7 @@
   <text class="row" x="52" y="724">存储</text>
   <rect class="box" x="104" y="690" width="812" height="58" rx="10"/>
   <text class="t" x="118" y="714">SQLite</text>
-  <text class="f" x="902" y="714" text-anchor="end">db.py · data/alf.db</text>
+  <text class="f" x="902" y="714" text-anchor="end">storage/db.py · data/alf.db</text>
   <text class="s" x="118" y="734">时间线 · 记忆 · 提醒 · 约定 · 印象 · 设置和人设 · 学到的 · 邮件 · 日历快照 · 听到的话 · 模型调用记录</text>
 
   <!-- 后台服务 ↔ 模型、外部来源 -->
@@ -171,7 +171,7 @@
   <text class="f" x="260" y="790">llm.py · decide.py · asr.py · embed.py · voice.py</text>
   <line class="arrow" x1="712" y1="772" x2="712" y2="800"/>
   <path class="head" d="M712 766 l-4.5 7.5 h9 z M712 806 l-4.5 -7.5 h9 z"/>
-  <text class="f" x="724" y="790">connectors/ · apple.py · sources.py</text>
+  <text class="f" x="724" y="790">connectors/ · agenda/ · mcp/</text>
 
   <!-- 模型 -->
   <rect class="models" x="28" y="808" width="440" height="108" rx="14"/>

@@ -7,13 +7,17 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from alf import affinity, chat, followup, jobs, proactive, timeline
-from alf.agent import Turn
-from alf.decide import Decider, DecisionError
-from alf.heartbeat import JobContext
-from alf.llm import LLM, LLMError
-from alf.memory import Memory
-from alf.organize import organize
+from alf.companion import affinity
+from alf.agent import chat
+from alf.agenda import followup
+from alf.scheduler import jobs, proactive
+from alf.storage import timeline
+from alf.agent.offline import Turn
+from alf.models.decide import Decider, DecisionError
+from alf.scheduler.heartbeat import JobContext
+from alf.models.llm import LLM, LLMError
+from alf.memory.store import HOME, Memory, not_yet
+from alf.memory.organize import organize
 
 from .conftest import NOW, TZ, FakeLLM, Scripted
 
@@ -105,7 +109,7 @@ def test_a_small_memory_is_given_whole_in_layers(make_chat):
         "#1（健康）对花生过敏", "",
         "[他对你的要求]（照做）", "#2 别老问我要不要记", "",
         "[主题]（成组的细节；标着「没列出」的需要时用 recall 查，不要凭印象说）", "健身（1 条）：", "  #3 蝴蝶机夹胸 30kg", "",
-        "[刚过去的事]（可以自然地问一句怎么样；他讲了就记成经历）", "#5 9月21日约了牙医", "",
+        "[刚过去的事]（他讲了后来怎么样就记成经历；不用你主动问）", "#5 9月21日约了牙医", "",
         "[最近的经历]", "#4 9月20日和 leo 去了蓝山徒步，腿快断了", "",
         "[你对他的好感度] 50/100（刚熟悉）"])
 
@@ -233,8 +237,11 @@ def test_answering_a_follow_up_is_flagged_so_the_model_does_not_go_checking_the_
 
 def test_the_sent_back_draft_is_described_as_unseen(make_chat):
     """被打回的草稿用户没看到。以前模型不知道这一点，重写时会说"说错了，我其实没记下啥"。"""
-    assert "还没有发给用户，他没看到" in chat.SELF_CHECK and "不要说「说错了」" in chat.SELF_CHECK
-    assert "那份草稿用户没有看到" in chat.BASE_PROMPT
+    from alf import prompts
+    from alf.agent import verify
+
+    assert "还没有发给用户，他没看到" in verify.SELF_CHECK and "不要说「说错了」" in verify.SELF_CHECK
+    assert "那份草稿用户没有看到" in chat.base_prompt()
 
 
 # --- 好感度 -----------------------------------------------------------------------------
@@ -262,22 +269,21 @@ def test_an_interesting_chat_adds_one_point_and_a_whole_evening_does_not_max_it_
     assert "[你对他的好感度] 52/100（刚熟悉）" in fake.context()
 
 
-def test_points_stop_at_a_hundred_and_a_judge_outage_changes_nothing(conn):
+def test_points_stop_at_a_hundred_and_a_judge_outage_changes_nothing(conn, make_chat):
     class Down:
         name = "down"
 
         def system_one(self, state, questions):
             raise DecisionError("unreachable")
 
-    assert affinity.consider(conn, Decider(Down(), conn), "今天去蓝山徒步了", "", 1, TS) is False and affinity.score(conn) == 50
-    conn.execute("INSERT INTO episodes(id, session_id, role, text, created_at) VALUES (1, 's', 'user', 'x', 0)")
+    make_chat(FakeLLM("嗯"), backend=Down()).handle(Turn("今天去蓝山徒步了"))
+    assert affinity.score(conn) == 50
     with conn:
         for i in range(60):
-            conn.execute("INSERT INTO episodes(session_id, role, text, created_at) VALUES ('s', 'user', 'x', 0)")
-            conn.execute("INSERT INTO affinity(episode_id, note, created_at) VALUES (?, 'x', ?)", (i + 2, i))
+            ep = conn.execute("INSERT INTO episodes(session_id, role, text, created_at) VALUES ('s', 'user', 'x', 0)").lastrowid
+            conn.execute("INSERT INTO affinity(episode_id, note, created_at) VALUES (?, 'x', ?)", (ep, i))
     assert affinity.score(conn) == 100                          # 记了 60 次也只到 100
-    happy = Decider(Scripted(fun=0.95), conn)
-    assert affinity.consider(conn, happy, "今天去蓝山徒步了", "", 1, TS + 10 * 86400) is False
+    assert affinity.add(conn, "今天去蓝山徒步了", 0.95, 1, TS + 10 * 86400) is False
 
 
 @pytest.mark.parametrize("points, name", [(50, "刚熟悉"), (59, "刚熟悉"), (60, "朋友"), (74, "朋友"), (75, "好朋友"), (89, "好朋友"),
@@ -286,7 +292,7 @@ def test_tone_follows_affinity_in_four_steps(points, name):
     tier, tone = affinity.tier(points)
     assert tier == name
     prompt = chat.system_prompt({}, points)
-    assert prompt.startswith(chat.BASE_PROMPT) and f"- {tone}\n" in prompt     # 前面的大段不变，只有末尾的说话方式跟着变
+    assert prompt.startswith(chat.base_prompt()) and f"- {tone}\n" in prompt     # 前面的大段不变，只有末尾的说话方式跟着变
     # 他选了别的说话风格时，好感度不去改它
     assert tone not in chat.system_prompt({"style.preset": "brief"}, points)
     assert tone in proactive.think_prompt({}, proactive.LEVELS["active"], points)   # 主动找他说话时也是这个语气
@@ -402,9 +408,9 @@ def test_a_time_the_program_cannot_read_is_settled_by_the_judge_and_an_outage_le
         def system_one(self, state, questions):
             raise DecisionError("unreachable")
 
-    fake = FakeLLM([("create_reminder", {"title": "submit report", "time_text": "明天下午三点"})], "ok")
+    fake = FakeLLM([("create_reminder", {"title": "call mum", "time_text": "明天下午四点"})], "ok")
     agent = make_chat(fake, backend=Down())
-    agent.handle(Turn("tmr 3pm remind me to submit the report"))
+    agent.handle(Turn("tmr 4pm remind me to call mum"))
     assert len(agent.reminders.pending()) == 2                                 # 又建成一条。判断不了时放行：回执上写着时间，他看得到
 
 
@@ -442,7 +448,7 @@ def test_a_voice_message_is_not_echoed_back_but_what_it_stored_is_shown(make_cha
     # 转写他看不到，所以语音记下的事要附一行：听错了从这里能看出来
     reply = agent.handle(Turn("上斜哑铃卧推现在是单边30公斤。", source="voice", asr_confidence=0.87, channel="imessage"))
     assert reply.text == "30 了，可以啊\n📝 记下了：上斜哑铃卧推单边 30kg"
-    assert "他看不到转写的结果" in chat.BASE_PROMPT
+    assert "他看不到转写的结果" in chat.base_prompt()
 
 
 def test_standing_requests_are_only_taken_in_conversation_never_by_the_background_pass(make_chat):
@@ -455,5 +461,91 @@ def test_standing_requests_are_only_taken_in_conversation_never_by_the_backgroun
     sent = []
     agent.handle(Turn("我每说一句话,你都要把他翻译成文字再发给我嘛。", source="voice", asr_confidence=0.7), on_reply=lambda r: sent.append(r.text))
     assert sent == ["嗯嗯"] and agent.memory.current() == []
-    assert "feedback" not in chat.EXTRACT_PROMPT and "这些由对话当场处理" in chat.EXTRACT_PROMPT
+    from alf import prompts
+
+    extract_prompt = prompts.text("memory_extract")
+    assert "feedback" not in extract_prompt and "这些由对话当场处理" in extract_prompt
     assert agent.handle(Turn("以后少发表情")).text == "好\n📝 记成了你对我的要求：少发表情（不是这个意思就跟我说）"
+
+
+# --- 住处：只有一个现值的事，新的直接换掉旧的（2026-11-22，用户：住在哪她得自己记，搬家了自己更新）---------
+
+def home_memory(conn, **rules):
+    return Memory(conn, Decider(Scripted(**{"rel": "unrelated", **rules}), conn), 0.6)
+
+
+def test_a_new_home_replaces_the_old_one_without_asking_any_model(conn):
+    memory = home_memory(conn)
+    backend = memory.decider.backend
+    first = memory.write("住在悉尼", "location", now=1, slot="住处")
+    assert (first.status, first.fact.slot, first.fact.topic) == ("added", HOME, None)       # 没有主题也留着这个槽位
+    moved = memory.write("搬到墨尔本了", "location", now=2)                                # 模型没标 slot：这句话本身就是在说搬到哪
+    assert (moved.status, [f.text for f in moved.superseded], moved.fact.slot) == ("updated", ["住在悉尼"], HOME)
+    assert [f.text for f in memory.current("location")] == ["搬到墨尔本了"]
+    assert not any(k.startswith("rel_") and "悉尼" in str(q) for _, qs in backend.calls for k, q in qs.items())   # 换住处这一步没有问 Jev
+    again = memory.write("住在上海", "location", now=3, slot="住处")
+    assert (again.status, [f.text for f in again.superseded], again.maybe_same) == ("updated", ["搬到墨尔本了"], [])   # 不再"拿不准，两条都留着问他"
+
+
+def test_the_same_place_in_other_words_is_not_a_move(conn):
+    memory = home_memory(conn)
+    memory.write("住在悉尼", "location", now=1, slot="住处")
+    for same in ("人在悉尼", "现在住在悉尼", "我住在悉尼了"):
+        assert memory.write(same, "location", now=2, slot="住处").status == "duplicate"
+    assert [f.text for f in memory.current("location")] == ["住在悉尼"]
+
+
+@pytest.mark.parametrize("text", ["2026年12月要搬去墨尔本", "打算明年搬到上海", "这周在墨尔本出差", "下个月去东京旅行", "暂时住在朋友家"])
+def test_a_plan_or_a_short_stay_does_not_replace_where_he_lives(conn, text):
+    memory = home_memory(conn)
+    memory.write("住在悉尼", "location", now=1, slot="住处")
+    res = memory.write(text, "location", now=2, slot="住处")                # 就算模型把槽位标上了，也不算
+    assert res.status == "added" and res.fact.slot is None and res.superseded == []
+    assert {f.text for f in memory.current("location")} == {"住在悉尼", text}
+
+
+def test_a_move_dated_in_the_future_has_not_happened_yet_and_no_model_may_say_otherwise(conn):
+    # 真实模型上试出来的：他说"我下个月要搬去墨尔本"，提取出来的是"2026年12月搬到墨尔本"，还标了住处——"要"字没了
+    now = int(NOW.timestamp())                                              # 2026年9月22日
+    memory = home_memory(conn, rel="updates", same=0.95)                    # 就算 Jev 判成"住处变了"，也换不掉
+    memory.write("住在悉尼", "location", now=now - 86400, slot="住处")
+    plan = memory.write("2026年12月搬到墨尔本", "location", now=now, slot="住处")
+    assert plan.status == "added" and plan.fact.slot is None and plan.superseded == []
+    assert {f.text for f in memory.current("location")} == {"住在悉尼", "2026年12月搬到墨尔本"}
+    assert not memory.decider.backend.calls                                 # 住处那条没有拿去给模型比
+    # 到了那个月再说同一句话，就是搬了；之前那条打算也一起换掉
+    december = int(NOW.replace(month=12, day=3).timestamp())
+    moved = memory.write("2026年12月搬到墨尔本了", "location", now=december)
+    assert sorted(f.text for f in moved.superseded) == ["2026年12月搬到墨尔本", "住在悉尼"]
+    assert [f.text for f in memory.current("location")] == ["2026年12月搬到墨尔本了"]
+    for text, later in (("12月3日搬到墨尔本", True), ("2027年搬到上海", True), ("2026年9月搬到墨尔本", False), ("搬到墨尔本了", False)):
+        assert not_yet(text, now) is later
+
+
+def test_an_older_note_without_the_slot_is_still_recognised_as_the_home(conn):
+    memory = home_memory(conn)
+    memory.write("人在悉尼", "location", now=1)                              # 以前记下的，没有槽位（「人在」这种说法新写时不自动算住处）
+    assert memory.current("location")[0].slot is None
+    moved = memory.write("搬到墨尔本了", "location", now=2)
+    assert [f.text for f in moved.superseded] == ["人在悉尼"] and [f.text for f in memory.current("location")] == ["搬到墨尔本了"]
+
+
+def test_other_facts_about_places_are_left_alone(conn):
+    memory = home_memory(conn)
+    memory.write("老家在成都", "location", now=1)
+    memory.write("在悉尼大学读书", "study_work", now=1)
+    memory.write("住在悉尼", "location", now=2, slot="住处")
+    memory.write("搬到墨尔本了", "location", now=3)
+    assert {f.text for f in memory.current()} == {"老家在成都", "在悉尼大学读书", "搬到墨尔本了"}
+    # 别的类别里的"住"不算住处；别的没有主题的槽位也不留
+    assert memory.write("住院三天", "health", now=4, slot="住处").fact.slot is None
+    assert memory.write("喜欢靠窗的位置", "preference", now=4, slot="座位").fact.slot is None
+
+
+def test_saying_he_moved_updates_the_note_and_shows_what_was_replaced(make_chat, conn):
+    fake = FakeLLM([("remember", {"text": "住在悉尼", "category": "location", "slot": "住处", "quote": "我住在悉尼"})], "好，知道了",
+                   [("remember", {"text": "搬到墨尔本了", "category": "location", "slot": "住处", "quote": "我搬到墨尔本了"})], "新住处安顿好了吗")
+    agent = make_chat(fake)
+    assert agent.handle(Turn("我住在悉尼")).text == "好，知道了"                                       # 新记一条不出声
+    assert agent.handle(Turn("我搬到墨尔本了")).text == "新住处安顿好了吗\n📝 把原来记的「住在悉尼」换成了：搬到墨尔本了"
+    assert [f.text for f in agent.memory.current("location")] == ["搬到墨尔本了"]

@@ -1,4 +1,5 @@
 from datetime import datetime
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -6,15 +7,23 @@ import pytest
 import json
 import sqlite3
 
-from alf import db
-from alf.agent import Agent
-from alf.chat import ChatAgent
+from alf import prompts
+
+# 测试对着仓库里的默认提示词跑：这台机器的数据目录里放着他自己的人设，不该让测试的结果跟着变。
+# 要赶在导入 alf.chat 之前换掉——chat 在导入时就读了一遍提示词（SYSTEM_PROMPT）。
+real_own_dir = prompts.own_dir
+prompts.own_dir = lambda data_dir=None: Path("/nonexistent/alf-tests/prompts")
+
+from alf.storage import db  # noqa: E402
+from alf.agent.offline import Agent
+from alf.agent.chat import ChatAgent
 from alf.config import Settings
-from alf.decide import Answer, Decider
-from alf.llm import LLM, LLMReply, ToolCall
+from alf.models.decide import Answer, Decider
+from alf.models.llm import LLM, LLMReply, ToolCall
 
 TZ = ZoneInfo("Australia/Sydney")
 NOW = datetime(2026, 9, 22, 10, 0, tzinfo=TZ)  # Tuesday
+
 
 
 class Scripted:
@@ -71,21 +80,22 @@ def make_agent(conn, cfg):
 
 
 class FakeLLM:
-    """照剧本回答的生成式模型。
-
-    对话调用按顺序取 chat 里的一项：字符串 = 最终回复；列表 = 工具调用 [(工具名, 参数)]；异常 = 抛出；
-    字典 = 一条原样的回复消息（联网检索的那次调用会带 annotations 和 server_tool_calls）。
-    JSON 调用（记忆抽取）按顺序取 facts 里的一项，取完了就回答"没有要记的"。
-    """
+    """按同一份剧本返回工具请求、用户可见回复或错误。JSON 辅助调用有独立剧本。"""
 
     name, model = "fake", "fake-model"
 
     def __init__(self, *chat, facts=()):
         self.script, self.extractions, self.requests, self.events = list(chat), list(facts), [], []
 
-    def complete(self, messages, *, tools=None, json_mode=False, max_tokens=1024, temperature=None):
-        self.requests.append({"messages": [dict(m) for m in messages], "tools": tools, "json_mode": json_mode})
+    def complete(self, messages, *, tools=None, json_mode=False, max_tokens=1024, temperature=None, presence_penalty=None):
         usage = {"model": self.model, "input_tokens": 100, "output_tokens": 10, "cached_tokens": 60}
+        self.requests.append({
+            "messages": [dict(m) for m in messages],
+            "tools": tools,
+            "json_mode": json_mode,
+            "temperature": temperature,
+            "presence_penalty": presence_penalty,
+        })
         if json_mode:
             self.events.append("extract")
             item = self.extractions.pop(0) if self.extractions else {"facts": []}
@@ -117,13 +127,12 @@ class FakeLLM:
         """第 n 次对话调用里给模型看的上下文（第二条消息）。"""
         return self.chat_requests[n]["messages"][1]["content"]
 
-
 @pytest.fixture
 def make_chat(conn, cfg):
     def make(fake, backend=None, now=NOW, **kw):
         # 默认的判断替身：新事实和已有记忆"无关"；改正记忆时"是同一条"、删除时"就是这一条"（守门放行）；
         # 回复里出现"记下了/设好了"这类字眼时，认定它是在声称刚办了事；提醒的时间程序对不上时，认定是用户说过的。
-        backend = backend or Scripted(rel="unrelated", same=0.9, target=0.9, claim=0.9, said=0.9)
+        backend = backend or Scripted(rel="unrelated", same=0.9, target=0.9, claim=0.9, said=0.9, move=0.9)
         return ChatAgent(conn, LLM(fake, conn), Decider(backend, conn), cfg, clock=lambda: now, **kw)
     return make
 
@@ -167,7 +176,7 @@ def never_touch_the_real_env_file(tmp_path, monkeypatch):
 def never_launch_the_calendar_helper(monkeypatch, tmp_path):
     """读写日历和提醒事项要启动一个真的小 App，还可能弹授权框。测试里一律换成"还没授权"；
     专门测这部分的用例自己传 run=… 或换掉 apple 的函数。"""
-    from alf import apple
+    from alf.agenda import apple
 
     helper = tmp_path / "AlfCalendar.app"
     helper.mkdir()
@@ -180,7 +189,7 @@ def never_launch_the_calendar_helper(monkeypatch, tmp_path):
 def no_real_embedding_model(monkeypatch):
     """按意思检索要把一个几百 MB 的模型装进内存。测试里一律当它不在（只按字面找）；
     专门测向量的用例自己把 embed.default 换成一个假的。"""
-    from alf import embed
+    from alf.memory import embed
 
     monkeypatch.setattr(embed, "default", lambda: None)
     monkeypatch.setattr(embed, "files", lambda download=False: None)
@@ -190,7 +199,7 @@ def no_real_embedding_model(monkeypatch):
 def no_real_voice_models(monkeypatch):
     """听录音要装三个语音模型（两百多 MB）。测试里一律当它们不在：听录音的任务不排，也不会有人去装模型；
     专门测听录音的用例自己传一个假的 Ears。"""
-    from alf import voice
+    from alf.media import voice
 
     monkeypatch.setattr(voice, "default", lambda: None)
     monkeypatch.setattr(voice, "files", lambda: None)
@@ -200,7 +209,7 @@ def no_real_voice_models(monkeypatch):
 def no_real_sources(monkeypatch):
     """汇总信息会启动 MCP 服务器、上网取新闻、打开读日历的小 App。测试里默认换成空快照；
     专门测汇总的用例自己用 real_gather 取回真的函数。"""
-    from alf import sources
+    from alf.mcp import client as sources
 
     real = sources.gather
     monkeypatch.setattr(sources, "gather", lambda cfg, current: {"at": 0, "sources": {}})

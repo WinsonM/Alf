@@ -12,6 +12,7 @@ struct AlfWatchApp: App {
                 .environment(courier)
                 .onAppear {
                     recorder.onChunk = { [courier] url, start in courier.send(url, startedAt: start) }
+                    courier.current = { [recorder] in recorder.currentFile }
                     courier.activate()
                 }
                 .onChange(of: recorder.phase) { _, _ in courier.resendStragglers() }      // 每次开始、停下，顺手把落下的补送一遍

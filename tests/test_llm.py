@@ -5,8 +5,8 @@ import httpx
 import pytest
 
 from alf.config import LLMConfig
-from alf.decide import Decider, DecisionError, LLMDecisionBackend, choice, noul
-from alf.llm import LLM, DeepSeek, LLMError
+from alf.models.decide import Decider, DecisionError, LLMDecisionBackend, choice, noul
+from alf.models.llm import LLM, DeepSeek, LLMError
 
 from .conftest import FakeLLM
 
@@ -53,8 +53,15 @@ def test_request_follows_the_documented_shape():
 
 def test_json_mode_and_temperature_are_optional_extras():
     seen = []
-    client((200, completion("{}")), seen=seen).complete([{"role": "user", "content": "x"}], json_mode=True, temperature=0)
-    assert seen[0]["body"]["response_format"] == {"type": "json_object"} and seen[0]["body"]["temperature"] == 0
+    client((200, completion("{}")), seen=seen).complete(
+        [{"role": "user", "content": "x"}],
+        json_mode=True,
+        temperature=0,
+        presence_penalty=0.3,
+    )
+    assert seen[0]["body"]["response_format"] == {"type": "json_object"}
+    assert seen[0]["body"]["temperature"] == 0
+    assert seen[0]["body"]["presence_penalty"] == 0.3
     assert "tools" not in seen[0]["body"]
 
 

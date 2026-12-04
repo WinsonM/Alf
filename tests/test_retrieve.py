@@ -10,11 +10,13 @@ from datetime import timedelta
 import numpy as np
 import pytest
 
-from alf import embed, fts, jobs, retrieve
-from alf.agent import Turn
-from alf.decide import Decider
-from alf.heartbeat import JobContext
-from alf.memory import FEEDBACK, MOMENT, Memory
+from alf.memory import embed, retrieve
+from alf.storage import fts
+from alf.scheduler import jobs
+from alf.agent.offline import Turn
+from alf.models.decide import Decider
+from alf.scheduler.heartbeat import JobContext
+from alf.memory.store import FEEDBACK, MOMENT, Memory
 
 from .conftest import NOW, FakeLLM, Scripted
 

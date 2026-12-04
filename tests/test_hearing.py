@@ -11,13 +11,14 @@ from datetime import datetime, timedelta
 import numpy as np
 import pytest
 
-from alf import days, hearing, people, retrieve, voice
-from alf.agent import Turn
-from alf.decide import Decider
-from alf.heartbeat import JobContext
-from alf.jobs import build_jobs
-from alf.llm import LLM
-from alf.voice import SAMPLE_RATE, Turn as VoiceTurn
+from alf.media import heard_days as days, hearing, people, voice
+from alf.memory import retrieve
+from alf.agent.offline import Turn
+from alf.models.decide import Decider
+from alf.scheduler.heartbeat import JobContext
+from alf.scheduler.jobs import build_jobs
+from alf.models.llm import LLM
+from alf.media.voice import SAMPLE_RATE, Turn as VoiceTurn
 from .conftest import NOW, TZ, FakeLLM, Scripted
 
 T0 = NOW.replace(hour=14, minute=0).timestamp()          # 录音开始的时刻
@@ -523,7 +524,7 @@ def test_the_nightly_digest_tells_what_was_heard_once(conn, cfg, tape, ears):
 
 
 def test_the_digest_job_includes_what_was_heard(conn, cfg):
-    from alf.jobs import digest_job
+    from alf.scheduler.jobs import digest_job
 
     add_event(conn, "和 Kevin 分了小组作业的工")
     now = NOW.replace(hour=21, minute=30)
@@ -584,7 +585,7 @@ def test_the_chat_sees_recent_events_and_voices_as_background(make_chat, conn, c
     off = FakeLLM("嗯")
     agent = make_chat(off, now=NOW.replace(hour=15))
     agent.prefs = {**agent.prefs, "hearing.enabled": False}
-    assert "name_voice" not in [t["function"]["name"] for t in agent._tools()]
+    assert "name_voice" not in [t["function"]["name"] for t in agent.tools.definitions()]
 
 
 def test_a_voice_gets_a_name_only_from_his_own_words(make_chat, conn, cfg, tape, ears):
@@ -638,9 +639,9 @@ def test_his_own_recorded_promise_is_a_valid_source_for_a_reminder_time(make_cha
 def test_the_api_lists_people_and_days_and_lets_him_fix_them(conn, cfg, tape, ears, tmp_path):
     from fastapi.testclient import TestClient
 
-    from alf import db
-    from alf.decide import OfflineBackend
-    from alf.server import create_app
+    from alf.storage import db
+    from alf.models.decide import OfflineBackend
+    from alf.runtime.server import create_app
 
     real = db.connect(cfg.db_path)
     kevin, may = heard_group_talk(real, cfg, tape, ears)
@@ -667,8 +668,8 @@ def test_the_jobs_only_exist_when_the_models_are_on_this_machine(cfg, monkeypatc
     from dataclasses import replace
 
     from alf.config import LLMConfig
-    from alf.jobs import FAST_JOBS, HEAVY_JOBS
     from alf.prefs import defaults
+    from alf.scheduler.jobs import FAST_JOBS, HEAVY_JOBS
 
     names = lambda c, **p: [j.name for j in build_jobs(c, [], defaults(c) | p)]      # noqa: E731
     assert "hearing" not in names(cfg)                                              # 模型不在本机：任务表里不挂空任务

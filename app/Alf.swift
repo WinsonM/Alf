@@ -95,35 +95,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        print("failed \(address.absoluteString): \(error.localizedDescription)")
-        fflush(stdout)
         showOffline()
-    }
-
-    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        print("loaded \(webView.url?.absoluteString ?? "-") title=\(webView.title ?? "")")
-        fflush(stdout)
-        snapshotIfAsked()
-    }
-
-    // 测试用：`--snapshot 路径` 会在页面加载完两秒后，把窗口里实际画出来的内容存成 PNG 然后退出。
-    // 系统截屏抓不到网页内容（它由另一个进程渲染），所以要验证界面只能让它自己拍。
-    private func snapshotIfAsked() {
-        let args = CommandLine.arguments
-        guard let i = args.firstIndex(of: "--snapshot"), i + 1 < args.count else { return }
-        let path = args[i + 1]
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
-            self.webView.takeSnapshot(with: nil) { image, error in
-                if let tiff = image?.tiffRepresentation, let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
-                    try? png.write(to: URL(fileURLWithPath: path))
-                    print("snapshot \(path)")
-                } else {
-                    print("snapshot failed: \(error?.localizedDescription ?? "unknown")")
-                }
-                fflush(stdout)
-                NSApp.terminate(nil)
-            }
-        }
     }
 
     // 只在窗口里打开 Alf 自己的页面；别的链接交给默认浏览器。

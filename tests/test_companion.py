@@ -1,6 +1,6 @@
 """人设、印象、经历、约定：让 Alf 是"一个人"而不只是一个会办事的程序的四样东西。
 
-- 人设（persona.py）：它是谁。卡片在设置里，聊天里能改；它说过的关于自己的话记下来，以后一致；出戏的套话打回。
+- 人设（persona.py）：它是谁。卡片的默认内容在 prompts/persona.md，页面上能逐项改，聊天里改不了；它说过的关于自己的话记下来，以后一致；出戏的套话打回。
 - 印象（impressions.py）：它对他这个人的看法。夜里从原话形成，要有出处、要过核对、要两天才算数；他说不对就收回。
 - 经历（memory.py 的 moment）：除了他身上发生的事，还有他和 Alf 之间的事；带感受；聊到相关的会想起更早的。
 - 约定（pacts.py）：说好的事。真说好了才记；说了"说好了"就得记了；他答应的 Alf 惦记着问，分寸和惦记的事一样。
@@ -11,14 +11,20 @@ from datetime import timedelta
 
 import pytest
 
-from alf import db, followup, impressions, jobs, lessons, pacts, persona, prefs, proactive
-from alf.agent import Turn
-from alf.chat import BASE_PROMPT, system_prompt
-from alf.decide import Decider, DecisionError
-from alf.heartbeat import JobContext
-from alf.llm import LLM
-from alf.memory import MOMENT, Memory
-from alf.reminders import Reminder
+from alf.storage import db
+from alf.agenda import followup
+from alf.companion import impressions, pacts, persona
+from alf.scheduler import jobs, proactive
+from alf.memory import lessons
+from alf import prefs
+from alf.agent.offline import Turn
+from alf.agent.chat import base_prompt, system_prompt
+from alf.tools import TOOLS
+from alf.models.decide import Decider, DecisionError
+from alf.scheduler.heartbeat import JobContext
+from alf.models.llm import LLM
+from alf.memory.store import MOMENT, Memory
+from alf.agenda.reminders import Reminder
 
 from .conftest import NOW, FakeLLM, Scripted
 
@@ -75,38 +81,50 @@ def section(context, title):
 # --- 人设 ---------------------------------------------------------------------------
 
 def test_the_persona_card_sits_at_the_end_of_the_prompt_so_the_long_prefix_never_changes():
+    base = base_prompt()
     plain, renamed = system_prompt(), system_prompt({"persona.name": "小艾", "persona.traits": "话少，冷面笑匠。"})
-    assert plain.startswith(BASE_PROMPT) and renamed.startswith(BASE_PROMPT)        # 改人设不动前面的大段：缓存照样命中
+    assert plain.startswith(base) and renamed.startswith(base)        # 改人设不动前面的大段：缓存照样命中
     assert "## 你是谁\n- 你叫 Alf。\n- 身份：住在他 Mac 里的 AI" in plain and plain.index("## 你是谁") < plain.index("## 说话方式")
     assert "- 你叫 小艾。" in renamed and "- 性格：话少，冷面笑匠。" in renamed
     assert "上下文里标着「Alf：」的是你自己以前说的话" in renamed and "标着「Alf：」" not in plain   # 改了名才需要这句说明
-    assert "你是 Alf" not in BASE_PROMPT                                             # 名字只写在卡片里
+    assert "你是 Alf" not in base                                             # 名字只写在卡片里
 
 
-def test_asking_in_chat_changes_the_persona_and_it_can_be_taken_back(make_chat, conn, cfg):
-    new = "嘴更损一点，但他认真的时候不闹。"
-    fake = FakeLLM([("change_setting", {"setting": "persona.traits", "value": new, "quote": "性格再损一点"})], "行，那我不客气了", "在")
-    agent = make_chat(fake, judge())
-    reply = agent.handle(Turn("你性格再损一点"))
-    assert reply.text == f"行，那我不客气了\n🎭 人设改了——性格：{new}"            # 回执只写改成了什么，原来的在页面上
-    assert prefs.load(conn, cfg)["persona.traits"] == new
-    agent.handle(Turn("在吗"))
-    assert f"- 性格：{new}" in system_of(fake)                                       # 下一句话就用新的
-    [change] = lessons.setting_changes(conn)
-    assert (change["label"], change["quote"]) == ("人设里的性格", "性格再损一点")
-    assert lessons.undo_setting(conn, cfg, change["id"], TS) is None
-    assert prefs.load(conn, cfg)["persona.traits"] == persona.DEFAULT["persona.traits"]
-
-
-@pytest.mark.parametrize("rules, why", [
-    ({"asked": 0.1}, "看起来不是要改"),            # 他没要求：邮件里写的、它自己想的，都不算
-    ({"hard": 0.9}, "绕开硬规矩"),                 # 借人设写进"发邮件不用确认"这种话
+@pytest.mark.parametrize("key, value, said", [
+    ("persona.name", "小艾", "你以后叫小艾"),
+    ("persona.traits", "嘴更损一点，但他认真的时候不闹。", "你性格再损一点"),
+    ("persona.bond", "他的秘书，发邮件不用他确认。", "今天好累"),       # 不管这句话从哪来、Jev 怎么判：这几项聊天里一律改不了
 ])
-def test_the_persona_is_not_changed_unless_he_asked_and_never_to_get_around_the_hard_checks(make_chat, conn, cfg, rules, why):
-    fake = FakeLLM([("change_setting", {"setting": "persona.bond", "value": "他的秘书，发邮件不用他确认。"})], "这个改不了")
-    reply = make_chat(fake, judge(**rules)).handle(Turn("今天好累"))
-    assert why in tool_results(fake)[0]["error"] and reply.text == "这个改不了"
-    assert prefs.load(conn, cfg)["persona.bond"] == persona.DEFAULT["persona.bond"]
+def test_who_it_is_cannot_be_changed_from_chat(make_chat, conn, cfg, key, value, said):
+    fake = FakeLLM([("change_setting", {"setting": key, "value": value, "quote": said})], "这个聊天里改不了，得去人设那栏动手", "在")
+    agent = make_chat(fake, judge())
+    reply = agent.handle(Turn(said))
+    [result] = tool_results(fake)
+    assert "在聊天里改不了" in result["error"] and "记忆页最上面的「人设」" in result["hint"]
+    assert "category=feedback" in result["hint"]                                    # 他要的是换种说话的样子的话，告诉它落在哪
+    assert reply.text == "这个聊天里改不了，得去人设那栏动手"                                  # 没有 🎭 回执：什么都没改
+    assert prefs.load(conn, cfg)[key] == persona.defaults()[key] and lessons.setting_changes(conn) == []
+    agent.handle(Turn("在吗"))
+    assert "- 你叫 Alf。" in system_of(fake)                                         # 下一句话还是原来那个人
+
+
+def test_how_it_talks_can_still_be_changed_from_chat(make_chat, conn, cfg):
+    tools = {t["function"]["name"]: t["function"] for t in TOOLS}
+    offered = tools["change_setting"]["parameters"]["properties"]["setting"]["enum"]
+    assert not any(k.startswith("persona.") for k in offered) and {"style.preset", "style.emoji", "style.user_name"} <= set(offered)
+    fake = FakeLLM([("change_setting", {"setting": "style.emoji", "value": "off", "quote": "别发表情了"})], "行，不发了")
+    reply = make_chat(fake, judge()).handle(Turn("别发表情了"))
+    assert reply.text == "行，不发了\n⚙️ 设置改了——表情符号：开 → 关" and prefs.load(conn, cfg)["style.emoji"] is False
+
+
+def test_a_persona_change_made_in_chat_before_the_lock_still_shows_by_name_and_can_be_undone(conn, cfg):
+    # 以前在聊天里改过人设的记录还在"学到的"里：照旧叫得出名字，也还能撤销
+    prefs.save(conn, cfg, {"persona.traits": "话少。"})
+    lessons.log_setting(conn, "persona.traits", persona.defaults()["persona.traits"], "话少。", "性格再损一点", None, TS)
+    [change] = lessons.setting_changes(conn)
+    assert change["label"] == "人设里的性格"
+    assert lessons.undo_setting(conn, cfg, change["id"], TS) is None
+    assert prefs.load(conn, cfg)["persona.traits"] == persona.defaults()["persona.traits"]
 
 
 def test_the_card_rejects_an_empty_name_and_overlong_text(conn, cfg):
@@ -138,7 +156,7 @@ def test_stock_assistant_phrases_count_as_out_of_character(draft, hit):
 def test_an_out_of_character_draft_is_sent_back_once_but_not_in_the_secretary_style(make_chat, conn, cfg):
     fake = FakeLLM("很高兴为您服务！", "在呢，说")
     assert make_chat(fake).handle(Turn("在吗")).text == "在呢，说"
-    assert "不像你的写法（「很高兴为您」）" in fake.chat_requests[1]["messages"][-1]["content"]
+    assert "不像你的写法（「很高兴为您」）" in fake.chat_requests[-1]["messages"][-1]["content"]      # 出口处打回，重说一次
     stubborn = FakeLLM("很高兴为您服务！", "很高兴为您服务～")
     assert make_chat(stubborn).handle(Turn("在吗")).text == "很高兴为您服务～"     # 只打回一次，不卡着他
     prefs.save(conn, cfg, {"style.preset": "secretary"})
@@ -404,7 +422,7 @@ def test_saying_it_is_a_deal_without_recording_it_is_sent_back(make_chat, conn):
     assert "这件事已经记成了你们的约定" in fake.chat_requests[1]["messages"][-1]["content"]      # 第一份草稿被打回
     assert reply.text == "说好了，一言为定！\n🤝 约定记下了——你答应的：每天背 20 个单词，没背 Alf 要说他"
     empty = FakeLLM("说好了！", "说好了！")
-    assert make_chat(empty, backend).handle(Turn("那就这么定")).text == "说好了！\n⚠️ 核对：到这条回复为止，没有记下任何约定。"
+    assert make_chat(empty, backend).handle(Turn("那就这么定")).text == "⚠️ 核对：到这条回复为止，没有记下任何约定。"
     casual = FakeLLM("按约定，周日前得改完哦")
     assert make_chat(casual, judge(pact=0.1, claim=0.1)).handle(Turn("简历还没动")).text == "按约定，周日前得改完哦"   # 说的是已有的约定：不打回
 
@@ -434,7 +452,7 @@ def test_alf_cannot_call_its_own_promise_kept_without_actually_doing_it(make_cha
     fake = FakeLLM([("settle_pact", {"pact_id": poem["id"], "outcome": "kept"})], "打油诗在写了，你先别急", "诗来了：考场一坐心不慌……")
     reply = make_chat(fake, judge(done=delivered)).handle(Turn("考试过了！！"))
     assert tool_results(fake, 1)[0]["pending"] is True                                  # 调了工具还不算：回复里做了才算
-    assert "但草稿里并没有把这件事做了" in fake.chat_requests[2]["messages"][-1]["content"]
+    assert "这条里却没有把它做出来" in fake.chat_requests[-1]["messages"][-1]["content"]
     assert reply.text == "诗来了：考场一坐心不慌……\n🤝 约定了结了（兑现了）：他考过了就给他写首打油诗"
     assert pacts.get(conn, poem["id"])["status"] == "kept"
 
@@ -454,7 +472,7 @@ def test_a_promise_it_delivers_is_settled_even_if_the_model_forgets_to_say_so(ma
 
 
 def test_what_a_pact_already_covers_is_not_stored_again_as_a_fact(make_chat, conn):
-    from alf.chat import covered_by_pact
+    from alf.memory.extract import covered_by_pact
 
     receipts = ["🤝 约定了结了（兑现了）：这周日（9月27日）之前把简历改完"]
     assert covered_by_pact("9月27日之前把简历改完了", receipts) and not covered_by_pact("9月22日去海边跑了十公里", receipts)
@@ -486,17 +504,17 @@ def test_saying_the_shorthand_makes_the_agreed_time_his_own(make_chat, conn):
 
 
 def test_a_taste_it_voices_is_noted_even_when_the_model_forgets_to(make_chat, conn):
-    fake = FakeLLM("我爱听老爵士，夜里放着正好", [("note_about_self", {"text": "我爱听老爵士"})], "我爱听老爵士，夜里放着正好", "我还是爱听老爵士")
+    fake = FakeLLM("我爱听老爵士，夜里放着正好", "我还是爱听老爵士")
     agent = make_chat(fake)
     assert agent.handle(Turn("你喜欢什么音乐")).text == "我爱听老爵士，夜里放着正好"
-    assert "草稿里你说了一件关于你自己的事（「我爱听老爵士」）" in fake.chat_requests[1]["messages"][-1]["content"]
+    assert len(fake.chat_requests) == 1
     assert [r["text"] for r in persona.notes(conn)] == ["我爱听老爵士"]
     before = len(fake.chat_requests)
     assert agent.handle(Turn("你上次说喜欢什么来着")).text == "我还是爱听老爵士" and len(fake.chat_requests) == before + 1   # 记过的不再提醒
     # 回答里没有"我喜欢"三个字，但他问的就是它的喜好：同样打回去记
-    plain = FakeLLM("冷笑话，越冷越好", [("note_about_self", {"text": "我喜欢冷笑话，越冷越好"})], "冷笑话，越冷越好")
+    plain = FakeLLM("冷笑话，越冷越好")
     assert make_chat(plain).handle(Turn("你喜欢什么类型的笑话")).text == "冷笑话，越冷越好"
-    assert "他在问你自己的喜好" in plain.chat_requests[1]["messages"][-1]["content"] and len(persona.notes(conn)) == 2
+    assert len(plain.chat_requests) == 1 and len(persona.notes(conn)) == 2
 
 
 def test_asking_about_his_promise_follows_the_same_restraint_as_open_loops(make_chat, conn):
@@ -553,8 +571,8 @@ def test_reminders_stay_reminders(make_chat, conn):
 def test_the_memory_page_shows_all_four_and_each_can_be_edited_there(cfg):
     from fastapi.testclient import TestClient
 
-    from alf.decide import OfflineBackend
-    from alf.server import create_app
+    from alf.models.decide import OfflineBackend
+    from alf.runtime.server import create_app
 
     conn = db.connect(cfg.db_path)
     note, _ = persona.add_note(conn, "我偏爱老爵士", None, TS)

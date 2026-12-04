@@ -23,9 +23,11 @@ final class Relay: NSObject, WCSessionDelegate {
         do {
             try FileManager.default.moveItem(at: file.fileURL, to: dest)
         } catch {
+            Diag.log("could not keep a file from the watch")
             return
         }
-        DispatchQueue.main.async { self.onFile?() }
+        Diag.log("from watch \(dest.lastPathComponent)")
+        onFile?()                                // 当场登记给系统去传：这次被叫醒只有一两秒，不绕去主线程排队
     }
 
     func session(_ session: WCSession, activationDidCompleteWith activationState: WCSessionActivationState, error: Error?) {}

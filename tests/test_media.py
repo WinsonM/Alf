@@ -11,12 +11,15 @@ from pathlib import Path
 
 import pytest
 
-from alf import asr, db, feedback, lessons, media, mood, timeline
-from alf.chat import ChatAgent
+from alf.media import asr, attachments as media
+from alf.storage import db, timeline
+from alf.companion import feedback, mood
+from alf.memory import lessons
+from alf.agent.chat import ChatAgent
 from alf.config import IMessageConfig
-from alf.decide import Decider
-from alf.imessage import UNSUPPORTED, ChatDB, IMessageChannel
-from alf.llm import LLM
+from alf.models.decide import Decider
+from alf.channels.imessage import UNSUPPORTED, ChatDB, IMessageChannel
+from alf.models.llm import LLM
 
 from .conftest import NOW, FakeLLM, Scripted
 from .test_imessage import OWNER, Outbox, receive
@@ -76,7 +79,7 @@ def rig(cfg, chatdb, tmp_path):
     fake, out, clock, ears = FakeLLM(), Outbox(), [NOW.timestamp()], Listener()
     conn = db.connect(cfg.db_path)
     agent = ChatAgent(conn, LLM(fake, conn), Decider(Scripted(rel="unrelated", claim=0.05), conn), cfg, clock=lambda: NOW)
-    channel = IMessageChannel(cfg, agent.handle, sender=out, clock=lambda: clock[0], recognizer=ears)
+    channel = IMessageChannel(cfg, agent.handle, sender=out, clock=lambda: clock[0], recognizer=ears, pause=lambda seconds: None)
     channel.step()                                        # 第一轮只定起点
     return type("Rig", (), {"cfg": cfg, "fake": fake, "out": out, "clock": clock, "conn": conn, "agent": agent, "channel": channel,
                             "chatdb": chatdb, "root": root, "ears": ears})
@@ -100,7 +103,7 @@ def test_a_voice_message_is_transcribed_echoed_and_handled_like_typing(rig):
     rig.fake.script += [[("create_reminder", {"title": "交 assignment", "time_text": "明天下午三点"})], "好嘞"]
     rig.channel.step()
     # 回复开头不再附"🎙 听到：……"（用户觉得不像聊天）。这里回复没说时间，所以提醒那行照附，他能看出听成了什么。
-    assert rig.out.sent == [(OWNER, "好嘞\n⏰ 交 assignment｜明天 9月23日（周三）15:00")]
+    assert rig.out.sent == [(OWNER, "好嘞"), (OWNER, "⏰ 交 assignment｜明天 9月23日（周三）15:00")]
     assert "[用户刚发来的消息]（语音转写，可能有错字）\n明天下午三点 remind me 交 assignment" in rig.fake.context(0)
     row = rig.conn.execute("SELECT kind, transcript, confidence, path FROM attachments").fetchone()
     assert (row["kind"], row["transcript"], row["confidence"]) == ("audio", "明天下午三点 remind me 交 assignment", 0.88)
@@ -129,7 +132,7 @@ def test_voice_that_cannot_be_used_gets_a_plain_answer_instead_of_a_guess(rig):
 
 
 def test_first_voice_message_warns_that_the_model_has_to_download(rig, monkeypatch):
-    monkeypatch.setattr("alf.imessage.ATTACHMENT_WAIT", 0)
+    monkeypatch.setattr("alf.channels.imessage.ATTACHMENT_WAIT", 0)
     rig.ears.ready = False
     wav(rig.root / "x.wav").rename(rig.root / "a.caf")
     attach(rig.chatdb, receive(rig.chatdb, None, attachments=1), rig.root / "a.caf", "audio/x-caf", audio=True)
@@ -159,7 +162,7 @@ def test_a_picture_reaches_the_model_as_an_image_and_nothing_is_created_unasked(
     attach(rig.chatdb, receive(rig.chatdb, "￼看看这个", attachments=1), png(rig.root / "IMG_0001.png", 3000, 40), "image/png")
     rig.fake.script.append("这是迎新晚会的海报：周五晚上七点，在 Manning Bar。要不要帮你建个提醒？")
     rig.channel.step()
-    assert rig.out.sent == [(OWNER, "这是迎新晚会的海报：周五晚上七点，在 Manning Bar。要不要帮你建个提醒？")]
+    assert rig.out.sent == [(OWNER, "这是迎新晚会的海报：周五晚上七点，在 Manning Bar"), (OWNER, "要不要帮你建个提醒？")]   # 两句话，分两条发
     text, image = rig.fake.chat_requests[0]["messages"][1]["content"]
     assert text["type"] == "text" and text["text"].endswith("[用户刚发来的消息]（附了 1 张图片，在这条消息后面）\n看看这个")
     assert image["type"] == "image_url" and image["image_url"]["url"].startswith("data:image/jpeg;base64,/9j/")   # 真的转成了 JPEG
@@ -175,12 +178,12 @@ def test_a_picture_reaches_the_model_as_an_image_and_nothing_is_created_unasked(
     receive(rig.chatdb, "好，建一个")
     rig.clock[0] += 1
     rig.channel.step()
-    assert "Alf：这是迎新晚会的海报：周五晚上七点，在 Manning Bar。" in rig.fake.context(1)
-    assert rig.out.sent[-1][1] == "建好了\n⏰ 迎新晚会｜9月25日（周五）19:00"
+    assert "Alf：这是迎新晚会的海报：周五晚上七点，在 Manning Bar\n" in rig.fake.context(1)
+    assert [text for _, text in rig.out.sent[-2:]] == ["建好了", "⏰ 迎新晚会｜9月25日（周五）19:00"]
 
 
 def test_only_pictures_from_the_messages_folder_are_read_and_other_files_are_declined(rig, tmp_path, monkeypatch):
-    monkeypatch.setattr("alf.imessage.ATTACHMENT_WAIT", 0)
+    monkeypatch.setattr("alf.channels.imessage.ATTACHMENT_WAIT", 0)
     outside = png(tmp_path / "secret.png")                                  # 数据库里写了一个附件目录之外的路径
     attach(rig.chatdb, receive(rig.chatdb, None, attachments=1), outside, "image/png")
     rig.channel.step()

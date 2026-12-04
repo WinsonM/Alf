@@ -2,7 +2,7 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from alf import timeparse as tp
+from alf.agenda import timeparse as tp
 from evals.run import check_timeparse, load
 
 from .conftest import NOW, TZ

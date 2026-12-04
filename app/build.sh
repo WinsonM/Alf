@@ -30,7 +30,7 @@ codesign --force --sign - "$OUT" 2>/dev/null
 # 读日历的小程序，包成一个没有界面的 App。后台服务通过 MCP 服务器、经由系统的 open 来启动它，
 # 这样日历授权会以"Alf 日历助手"的名义弹出来并记住。
 CAL=dist/AlfCalendar.app
-rm -rf "$CAL" dist/alf-calendar
+rm -rf "$CAL"
 mkdir -p "$CAL/Contents/MacOS"
 swiftc -O -o "$CAL/Contents/MacOS/alf-calendar" app/alf-calendar.swift
 cp app/calendar-Info.plist "$CAL/Contents/Info.plist"

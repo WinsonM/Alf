@@ -31,6 +31,8 @@ targets:
       path: Phone/Info.plist
       properties:
         CFBundleDisplayName: Alf 录音
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         NSLocalNetworkUsageDescription: 在家里的 Wi-Fi 上找到你的 Mac，把手表录的音传给 Alf。
@@ -51,6 +53,8 @@ targets:
       path: Watch/Info.plist
       properties:
         CFBundleDisplayName: Alf 录音
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         WKApplication: true
         WKCompanionAppBundleIdentifier: $(ALF_BUNDLE_PREFIX).alfcapture
         UIBackgroundModes: [audio]

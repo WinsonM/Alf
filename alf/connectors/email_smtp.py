@@ -9,11 +9,15 @@ import ssl
 from email.message import EmailMessage
 from email.utils import formatdate, make_msgid
 
-from ..config import EmailConfig
+from alf.config import EmailConfig
 from . import ConnectorError
 
 ADDRESS = re.compile(r"[^@\s<>,;\"']+@[^@\s<>,;\"']+\.[^@\s<>,;\"']+")
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
+
+
+class SubmissionUnknown(ConnectorError):
+    """连接在提交邮件过程中断开，服务端可能已经接收。"""
 
 
 def build(cfg: EmailConfig, to: str, subject: str, body: str, *, in_reply_to: str = "", references: str = "") -> EmailMessage:
@@ -35,7 +39,17 @@ def build(cfg: EmailConfig, to: str, subject: str, body: str, *, in_reply_to: st
 def send(cfg: EmailConfig, to: str, subject: str, body: str, *, in_reply_to: str = "", references: str = "") -> str:
     """发出一封信，返回它的 Message-ID。失败抛 ConnectorError，消息是给用户看的。"""
     msg = build(cfg, to, subject, body, in_reply_to=in_reply_to, references=references)
-    _session(cfg, lambda server: server.send_message(msg))
+    def submit(server):
+        try:
+            server.send_message(msg)
+        except smtplib.SMTPServerDisconnected as e:
+            raise SubmissionUnknown("发信服务器在提交过程中断开，发送结果未知") from e
+        except smtplib.SMTPException:
+            raise
+        except OSError as e:
+            raise SubmissionUnknown("发信服务器在提交过程中断开，发送结果未知") from e
+
+    _session(cfg, submit)
     return msg["Message-ID"]
 
 
@@ -52,7 +66,7 @@ def _session(cfg: EmailConfig, work) -> None:
             server = smtplib.SMTP_SSL(cfg.smtp_host, cfg.smtp_port, timeout=30, context=ssl.create_default_context())
         else:
             server = smtplib.SMTP(cfg.smtp_host, cfg.smtp_port, timeout=30)
-        with server:
+        try:
             if not cfg.smtp_ssl:
                 server.ehlo()
                 if server.has_extn("starttls"):
@@ -63,6 +77,9 @@ def _session(cfg: EmailConfig, work) -> None:
                     raise ConnectorError(f"{cfg.smtp_host} 不支持加密连接，没有发")
             server.login(cfg.user, cfg.password)
             work(server)
+        finally:
+            # SMTP 已确认接收后，断开连接不能把已提交误报成失败。
+            server.close()
     except smtplib.SMTPAuthenticationError as e:
         raise ConnectorError(f"{cfg.label}发信登录失败，检查授权码（{_brief(e)}）") from e
     except smtplib.SMTPRecipientsRefused as e:

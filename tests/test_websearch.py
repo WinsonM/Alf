@@ -9,11 +9,14 @@ from datetime import timedelta
 
 import pytest
 
-from alf import db, persona, prefs, websearch
-from alf.agent import Turn
-from alf.llm import LLM, LLMError
-from alf.memory import Memory
-from alf.decide import Decider
+from alf.storage import db
+from alf.companion import persona
+from alf import prefs
+from alf.tools import search as websearch
+from alf.agent.offline import Turn
+from alf.models.llm import LLM, LLMError
+from alf.memory.store import Memory
+from alf.models.decide import Decider
 
 from .conftest import NOW, FakeLLM, Scripted
 from .test_llm import client, completion
@@ -135,7 +138,7 @@ def test_saying_it_looked_something_up_without_looking_is_sent_back(make_chat, c
     assert make_chat(fake, backend).handle(Turn("明天会下雨吗")).text == "我查了一下，明天有小雨"
     assert "这是你刚上网查到的" in fake.chat_requests[1]["messages"][-1]["content"]                # 第一份草稿被打回
     lazy = FakeLLM("查了一下，明天晴", "查了一下，明天晴")
-    assert make_chat(lazy, backend).handle(Turn("明天呢")).text == "查了一下，明天晴\n⚠️ 核对：到这条回复为止，这一轮没有上网查过任何东西，上面是凭印象说的。"
+    assert make_chat(lazy, backend).handle(Turn("明天呢")).text == "⚠️ 核对：到这条回复为止，这一轮没有上网查过任何东西，没有核实之前不能当作检索结果。"
     mine = FakeLLM("查了一下你的提醒，明天就一个组会")
     assert make_chat(mine, judge(searched=0.1, claim=0.1)).handle(Turn("我明天有什么安排")).text == "查了一下你的提醒，明天就一个组会"
 
@@ -158,14 +161,14 @@ def test_a_report_style_answer_is_rewritten_in_his_usual_voice(make_chat):
 def test_a_one_line_question_does_not_get_the_whole_pile_of_findings(make_chat):
     pile = "今天几条大的：" + "某公司发布了新芯片，能效翻倍，几家厂商都会跟进。" * 12
     fake = FakeLLM([("web_search", {"question": "今天的科技新闻"})], found("……很多条……"), pile, "今天最大的是新芯片那条，能效翻倍。想细听再说")
-    assert make_chat(fake, judge()).handle(Turn("今天有什么科技新闻")).text == "今天最大的是新芯片那条，能效翻倍。想细听再说"
-    assert f"草稿有 {len(pile)} 个字" in fake.chat_requests[-1]["messages"][-1]["content"]
+    assert make_chat(fake, judge()).handle(Turn("今天有什么科技新闻")).text == "今天最大的是新芯片那条，能效翻倍\n想细听再说"   # 两句话拆成两行，一行发一条
+    assert f"这条有 {len(pile) - 1} 个字" in fake.chat_requests[-1]["messages"][-1]["content"]      # 句尾的句号已经由程序去掉了
     # 他明说要细的、或者给的是一个链接：长一点是他要的
     for asked in ("今天有什么科技新闻 详细说说", "帮我看看这个讲了啥 https://docs.example/guide"):
         long = FakeLLM([("web_search", {"question": "今天的科技新闻"})], found("……很多条……"), pile)
-        assert make_chat(long, judge()).handle(Turn(asked)).text == pile
+        assert make_chat(long, judge()).handle(Turn(asked)).text == pile[:-1]          # 只少了句尾的那个句号
     plain = FakeLLM(pile)                                                             # 没查过的一轮不管长短
-    assert make_chat(plain, judge()).handle(Turn("给我讲个长故事")).text == pile
+    assert make_chat(plain, judge()).handle(Turn("给我讲个长故事")).text == pile[:-1]
 
 
 def test_private_details_stay_out_of_the_question_and_a_turn_searches_at_most_twice(make_chat, conn):
@@ -183,10 +186,12 @@ def test_it_can_be_switched_off_and_a_failed_lookup_is_reported_as_such(make_cha
     assert make_chat(down, judge()).handle(Turn("今天有什么新闻")).text == "这会儿查不了"
     assert tool_results(down)[0]["error"] == "这会儿查不了：DeepSeek 响应超时" and "不要凭印象编" in tool_results(down)[0]["hint"]
     prefs.save(conn, cfg, {"search.enabled": False})
-    off = FakeLLM([("web_search", {"question": "今天有什么新闻"})], "我现在查不了")
-    make_chat(off, judge()).handle(Turn("今天有什么新闻"))
-    assert "web_search" not in [t["function"]["name"] for t in off.chat_requests[0]["tools"]]       # 关了就不把工具给它
-    assert "在设置里关着" in tool_results(off)[0]["error"] and len(off.chat_requests) == 2          # 就算它硬调，也不会发出查询
+    off = FakeLLM([("web_search", {"question": "今天有什么新闻"})], "上网查资料在设置里关着")
+    reply = make_chat(off, judge()).handle(Turn("今天有什么新闻"))
+    assert "web_search" not in [t["function"]["name"] for t in off.chat_requests[0]["tools"]]
+    assert reply.text == "上网查资料在设置里关着"
+    assert len(off.chat_requests) == 2
+    assert tool_results(off)[0]["reason_code"] == "search_disabled"
 
 
 def test_what_the_web_says_can_time_a_reminder_but_whatever_it_stores_is_shown(make_chat, conn):
@@ -204,8 +209,8 @@ def test_what_the_web_says_can_time_a_reminder_but_whatever_it_stores_is_shown(m
 def test_recent_searches_are_listed_for_the_settings_page(cfg):
     from fastapi.testclient import TestClient
 
-    from alf.decide import OfflineBackend
-    from alf.server import create_app
+    from alf.models.decide import OfflineBackend
+    from alf.runtime.server import create_app
 
     conn = db.connect(cfg.db_path)
     websearch.record(conn, websearch.Found("悉尼明天会下雨吗", "有小雨", [{"title": "Sydney forecast", "url": "https://weather.example/sydney", "site": "气象局", "date": ""}],

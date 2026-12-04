@@ -1,6 +1,6 @@
 from types import SimpleNamespace
 
-from alf import asr
+from alf.media import asr
 
 
 def test_prompt_carries_vocabulary_in_simplified_chinese():

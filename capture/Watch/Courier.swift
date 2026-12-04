@@ -7,6 +7,8 @@ import WatchConnectivity
 @Observable
 final class Courier: NSObject, WCSessionDelegate {
     private(set) var waiting = 0                 // 还没送到手机的有几段
+    /// 录音机手头正在写的那个文件：它还没录完，不算"等着传的"。
+    @ObservationIgnored var current: (() -> URL?)?
 
     func activate() {
         guard WCSession.isSupported() else { return }
@@ -38,7 +40,9 @@ final class Courier: NSObject, WCSessionDelegate {
 
     private func refresh() {
         let files = (try? FileManager.default.contentsOfDirectory(at: Recorder.spool, includingPropertiesForKeys: nil)) ?? []
-        let count = files.filter { $0.pathExtension == "m4a" }.count
+        // 第一版把正在录的那一段也数了进去，于是录音时永远显示"1 段等着传"，看着像卡住了
+        let writing = current?()?.lastPathComponent
+        let count = files.filter { $0.pathExtension == "m4a" && $0.lastPathComponent != writing }.count
         DispatchQueue.main.async { self.waiting = count }
     }
 

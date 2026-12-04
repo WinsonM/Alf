@@ -1,7 +1,7 @@
 from datetime import datetime, timedelta
 
-from alf import db
-from alf.reminders import Reminders
+from alf.storage import db
+from alf.agenda.reminders import Reminders
 
 from .conftest import NOW, TZ
 

@@ -3,11 +3,13 @@ from datetime import time, timedelta
 
 import pytest
 
-from alf import chat, jobs, prefs
-from alf.agent import Turn
+from alf import prefs
+from alf.agent import chat
+from alf.agent.offline import Turn
 from alf.config import LLMConfig, update_dotenv
-from alf.decide import Decider, OfflineBackend
-from alf.heartbeat import Heartbeat
+from alf.models.decide import Decider, OfflineBackend
+from alf.scheduler import jobs
+from alf.scheduler.heartbeat import Heartbeat
 
 from .conftest import NOW, FakeLLM
 
@@ -39,11 +41,11 @@ def test_invalid_settings_are_refused_as_a_whole(conn, cfg, changes, message):
 
 def test_style_settings_shape_the_prompt_but_keep_the_long_prefix_stable():
     default = chat.system_prompt()
-    assert default == chat.SYSTEM_PROMPT and default.startswith(chat.BASE_PROMPT)
+    assert default.startswith(chat.base_prompt())
     assert default.endswith("## 说话方式\n- 像朋友发消息：口语、简短，通常一两句话，不啰嗦。\n"
                             "- 你们刚熟悉起来：友好、自然，稍微客气一点；玩笑点到为止，不调侃他。\n- 可以偶尔用表情符号。")
     custom = chat.system_prompt({"style.preset": "brief", "style.emoji": False, "style.user_name": "Winson", "style.extra": "别老追问"})
-    assert custom.startswith(chat.BASE_PROMPT)                    # 前面的大段逐字不变：缓存前缀还在
+    assert custom.startswith(chat.base_prompt())                    # 前面的大段逐字不变：缓存前缀还在
     assert custom.endswith("## 说话方式\n- 简短直接：一句话把事情说清楚。不寒暄，不闲聊，不追问和眼前这件事无关的问题。\n"
                            "- 不要用表情符号。\n- 称呼用户为「Winson」。\n"
                            "- 用户对你说话方式的额外要求（照做，但不能违背上面关于提醒和记忆的规则）：别老追问")
@@ -53,7 +55,7 @@ def test_chat_picks_up_changed_settings_on_the_next_message(make_chat, conn, cfg
     fake = FakeLLM("好", [("create_reminder", {"title": "交作业", "time_text": "明天"})], "好", "好")
     agent = make_chat(fake)
     agent.handle(Turn("你好呀朋友"))
-    assert fake.chat_requests[0]["messages"][0]["content"] == chat.SYSTEM_PROMPT and len(fake.extract_requests) == 1
+    assert fake.chat_requests[0]["messages"][0]["content"] == chat.system_prompt() and len(fake.extract_requests) == 1
 
     prefs.save(conn, cfg, {"style.preset": "secretary", "reminders.default_hour": 7, "memory.auto": False})
     agent.handle(Turn("明天提醒我交作业"))
@@ -68,7 +70,7 @@ def test_heartbeat_follows_schedule_changes_without_a_restart(cfg, monkeypatch):
     hb = Heartbeat(live, lambda current: jobs.build_jobs(live, [], current), make_decider=lambda c: Decider(OfflineBackend(), c))
     assert [(j.name, j.schedule_text()) for j in hb.jobs] == [
         ("reminders", "每 10 秒"), ("followups", "每 1 分钟"), ("calendar", "每 5 分钟"), ("calendar_alerts", "每 30 秒"),
-        ("briefing", "每天 08:00"), ("moments", "每天 21:20"), ("impressions", "每天 21:25"), ("digest", "每天 21:30"), ("index", "每 2 分钟"), ("sources", "每 30 分钟"), ("proactive", "每 15 分钟")]
+        ("briefing", "每天 08:00"), ("moments", "每天 21:20"), ("impressions", "每天 21:25"), ("digest", "每天 21:30"), ("compaction", "每天 03:30"), ("index", "每 2 分钟"), ("sources", "每 30 分钟"), ("proactive", "每 15 分钟")]
     hb.tick(NOW)
     prefs.save(hb._conn, live, {"briefing.enabled": False, "digest.at": "22:15", "reminders.check_every": 30,
                                 "proactive.level": "chatty", "sources.days": False, "sources.calendar": False, "sources.reminders": False, "sources.news": False,
@@ -77,12 +79,13 @@ def test_heartbeat_follows_schedule_changes_without_a_restart(cfg, monkeypatch):
     assert [(j.name, j.label, j.schedule_text()) for j in hb.jobs] == [
         ("reminders", "到期提醒", "每 30 秒"), ("moments", "把当天的对话归纳成经历", "每天 22:05"),      # 跟着汇总的时间一起挪
         ("impressions", "从当天的话里形成印象", "每天 22:10"), ("digest", "今日记忆汇总", "每天 22:15"),
+        ("compaction", "类人记忆衰减压缩", "每天 03:30"),
         ("index", "给记忆建检索索引", "每 2 分钟"), ("proactive", "主动找你（很活跃）", "每 10 分钟")]
 
 
 def test_desktop_notifications_can_be_switched_off(conn, cfg, monkeypatch):
-    from alf.heartbeat import JobContext
-    from alf.reminders import Reminders
+    from alf.scheduler.heartbeat import JobContext
+    from alf.agenda.reminders import Reminders
 
     sent = []
     monkeypatch.setattr(jobs, "notify_desktop", lambda *a: sent.append(a))

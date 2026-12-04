@@ -4,11 +4,12 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from alf import apple, calendar_sync, timeline
-from alf.agent import Turn
+from alf.agenda import apple, calendar_sync
+from alf.storage import timeline
+from alf.agent.offline import Turn
 from alf.connectors import ConnectorError
-from alf.decide import Decider
-from alf.heartbeat import JobContext
+from alf.models.decide import Decider
+from alf.scheduler.heartbeat import JobContext
 
 from .conftest import NOW, TZ, FakeApple, FakeLLM, Scripted
 

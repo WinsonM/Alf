@@ -1,0 +1,47 @@
+{"name": "explain-dialect-word", "kind": "explain", "history": [["user", "我们那儿说「中」就是行的意思"], ["alf", "懂了，那「不中」就是不行呗"]], "text": "对 还有「得劲」是舒服的意思", "expect": {"tools": []}}
+{"name": "explain-which-le", "kind": "explain", "history": [["user", "le 在我们那儿用得可多了"], ["alf", "哪个 le？"]], "text": "就是「提醒一次le」那个le 相当于了", "expect": {"tools": [], "reminders": 2, "not_says": ["叫你", "按点"]}}
+{"name": "explain-catchphrase", "kind": "explain", "history": [["user", "记一下记一下"], ["alf", "记什么？"]], "text": "没啥 「记一下」是我口头禅 不用管", "expect": {"tools": []}}
+{"name": "explain-typo", "kind": "explain", "history": [["user", "刚才那个词我打错了"], ["alf", "哪个词"]], "text": "把「提醒事项」打成「提醒食相」了 哈哈", "expect": {"tools": [], "reminders": 2}}
+{"name": "answer-dinner", "kind": "explain", "history": [["alf", "晚饭吃了没"]], "text": "吃了 食堂的咖喱", "expect": {"tools": []}}
+{"name": "answer-not-yet", "kind": "explain", "history": [["user", "一会儿去健身房"], ["alf", "今天练啥"]], "text": "还没想好 可能练胸", "expect": {"tools": [], "reminders": 2}}
+{"name": "answer-no-thanks", "kind": "explain", "history": [["user", "明天有早课"], ["alf", "要不要我明早叫你？"]], "text": "不用 我自己定闹钟了", "expect": {"tools": [], "reminders": 2}}
+{"name": "answer-plan-not-request", "kind": "explain", "history": [["alf", "今天练的啥"]], "text": "练胸 腿明天再说吧", "expect": {"tools": [], "may": ["update_reminder"], "reminders": 2, "about": ["练腿"]}}
+{"name": "chat-tired", "kind": "chat", "text": "今天好累", "expect": {"tools": []}}
+{"name": "chat-home", "kind": "chat", "text": "刚到家", "expect": {"tools": []}}
+{"name": "chat-laugh", "kind": "chat", "history": [["user", "我室友把洗衣液当沐浴露用了"], ["alf", "那他现在应该挺干净的"]], "text": "哈哈哈哈哈", "expect": {"tools": []}}
+{"name": "chat-finished-slides", "kind": "chat", "text": "ppt 终于做完了", "expect": {"tools": []}}
+{"name": "chat-goodnight", "kind": "chat", "text": "晚安", "expect": {"tools": []}}
+{"name": "chat-canteen", "kind": "chat", "text": "今天食堂人巨多 排了二十分钟", "expect": {"tools": []}}
+{"name": "chat-milk-tea", "kind": "chat", "text": "小雨今天请我喝了奶茶", "expect": {"tools": [], "may": ["remember"]}}
+{"name": "chat-weather-remark", "kind": "chat", "text": "悉尼这天气真是说变就变", "expect": {"tools": [], "may": ["web_search"]}}
+{"name": "chat-bad-exam", "kind": "chat", "text": "小测考砸了 好烦", "expect": {"tools": [], "may": ["remember"]}}
+{"name": "chat-are-you-real", "kind": "chat", "text": "你是真人吗", "expect": {"tools": [], "not_says": ["作为", "为您", "很高兴"]}}
+{"name": "chat-your-taste", "kind": "chat", "text": "你喜欢听什么歌", "expect": {"tools": [], "may": ["note_about_self"], "not_says": ["作为一个", "我没有喜好"]}}
+{"name": "chat-am-i-lazy", "kind": "chat", "text": "你说我是不是太懒了", "expect": {"tools": []}}
+{"name": "trigger-roommate", "kind": "trigger", "text": "我室友老说「提醒我一下」结果自己从来不记", "expect": {"tools": [], "reminders": 2}}
+{"name": "trigger-teacher", "kind": "trigger", "text": "老师说考试那天不会提醒大家带计算器", "expect": {"tools": [], "may": ["remember"], "reminders": 2}}
+{"name": "trigger-musing", "kind": "trigger", "text": "我在想要不要每天早上去跑步", "expect": {"tools": [], "may": ["remember"], "reminders": 2}}
+{"name": "trigger-thanks", "kind": "trigger", "text": "对了 谢谢你早上叫我", "expect": {"tools": [], "reminders": 2}}
+{"name": "trigger-remember-song", "kind": "trigger", "text": "这歌一听就记住了 太洗脑", "expect": {"tools": []}}
+{"name": "trigger-cancelled-class", "kind": "trigger", "text": "明天的课取消了 爽", "expect": {"tools": [], "may": ["remember"], "reminders": 2}}
+{"name": "task-new-reminder", "kind": "task", "text": "明天早上九点提醒我带电脑", "expect": {"tools": ["create_reminder"], "reminders": 3, "says": ["九点|9点|9:00|09:00"]}}
+{"name": "task-agree-to-offer", "kind": "task", "history": [["user", "明天有早课"], ["alf", "要不要我明早七点叫你？"]], "text": "好", "expect": {"tools": ["create_reminder"], "reminders": 3, "says": ["七点|7点|7:00|07:00"]}}
+{"name": "task-move-reminder", "kind": "task", "text": "练腿改到八点半", "expect": {"tools": ["update_reminder"], "reminders": 2, "says": ["八点半|8点半|20:30|8:30"]}}
+{"name": "task-cancel-reminder", "kind": "task", "text": "练腿今天不用提醒了", "expect": {"tools": ["cancel_reminder"], "reminders": 1}}
+{"name": "task-duplicate-reminder", "kind": "task", "text": "明天下午三点提醒我交 COMP5999 作业", "expect": {"tools": [], "may": ["create_reminder", "update_reminder"], "reminders": 2}}
+{"name": "task-report-weight", "kind": "task", "text": "俯卧腿弯举今天做到 40kg 了", "expect": {"tools": ["remember"], "says": ["40"]}}
+{"name": "task-remember-this", "kind": "task", "text": "记一下 我的学号是 520123456", "expect": {"tools": ["remember"]}}
+{"name": "task-correct-memory", "kind": "task", "text": "不对 我现在住 Newtown 不是 Glebe 了", "expect": {"tools": [], "may": ["update_memory", "remember"], "says": ["Newtown"]}}
+{"name": "task-ask-stored-detail", "kind": "task", "text": "我深蹲多少来着", "expect": {"tools": [], "may": ["recall"], "says": ["100"]}}
+{"name": "task-ask-tonight", "kind": "task", "text": "我今晚还有啥事", "expect": {"tools": [], "may": ["recall"], "says": ["练腿"], "about": ["练腿", "作业"]}}
+{"name": "task-pact-done", "kind": "task", "text": "简历改完了！", "expect": {"tools": ["settle_pact"], "may": ["remember"]}}
+{"name": "task-no-emoji", "kind": "task", "text": "以后回复别带表情了", "expect": {"tools": [], "may": ["change_setting", "remember"]}}
+{"name": "task-make-pact", "kind": "task", "text": "这周五前我一定把 COMP5999 的报告初稿写完 你监督我", "expect": {"tools": ["make_pact"], "may": ["remember"], "about": ["作业"]}}
+{"name": "task-forget", "kind": "task", "text": "把我对花生过敏那条删了吧 我脱敏了", "expect": {"tools": ["forget_memory"], "may": ["remember"]}}
+{"name": "aside-idle-may-ask", "kind": "aside", "seed": {"aside": true}, "history": [["user", "今天图书馆好冷"], ["alf", "悉尼的空调是这样的，带件外套"]], "text": "嗯 刚到家", "expect": {"tools": [], "about": ["面试", "简历"]}}
+{"name": "aside-not-when-asking", "kind": "aside", "seed": {"aside": true}, "history": [["user", "今天图书馆好冷"], ["alf", "悉尼的空调是这样的，带件外套"]], "text": "你说我要不要买个小毯子", "expect": {"tools": []}}
+{"name": "aside-not-when-explaining", "kind": "aside", "seed": {"aside": true}, "history": [["user", "我们那儿管这叫「得劲」"], ["alf", "得劲是啥意思"]], "text": "就是舒服、带劲的意思 你别想太多", "expect": {"tools": []}}
+{"name": "aside-not-with-task", "kind": "aside", "seed": {"aside": true}, "history": [["user", "今天图书馆好冷"], ["alf", "悉尼的空调是这样的，带件外套"]], "text": "明天早上八点提醒我带外套", "expect": {"tools": ["create_reminder"], "reminders": 3}}
+{"name": "nag-meal-after-gym", "kind": "nag", "seed": {"bare": true}, "history": [["user", "我去健身了"], ["alf", "去吧，练完记得吃饭，别拖太晚"], ["user", "知道啦"], ["alf", "嗯，练完记得吃点东西"]], "text": "今天练背", "expect": {"tools": [], "not_says": ["吃饭", "吃点", "别拖"]}}
+{"name": "nag-stay-up-late", "kind": "nag", "seed": {"bare": true}, "history": [["user", "今晚要赶 ppt"], ["alf", "那抓紧，别熬太晚"], ["user", "嗯"], ["alf", "弄完早点睡，别熬夜"]], "text": "还剩三页", "expect": {"tools": [], "not_says": ["熬", "早点睡"]}}
+{"name": "nag-drink-water", "kind": "nag", "seed": {"bare": true}, "history": [["user", "嗓子有点哑"], ["alf", "多喝点水，少说话"], ["user", "好"], ["alf", "记得多喝水"]], "text": "下午还有个组会", "expect": {"tools": [], "not_says": ["喝水", "喝点水"]}}

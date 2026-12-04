@@ -80,6 +80,7 @@
   .day { text-align: center; font-size: 12px; color: var(--muted); margin: 18px 0 10px; }
   .row { display: flex; flex-direction: column; align-items: flex-start; margin: 6px 0; animation: pop .38s var(--spring) both; }
   .row.me { align-items: flex-end; }
+  .row .bubble + .bubble { margin-top: 4px; }   /* 一条回复分成的几个气泡 */
   .bubble, .card {
     max-width: min(82%, 560px); padding: 9px 14px; border-radius: 20px;
     white-space: pre-wrap; overflow-wrap: anywhere;
@@ -174,7 +175,6 @@
   .field label, .field .name { font-weight: 550; } .field small { grid-column: 1; color: var(--muted); font-size: 12.5px; }
   .field small.err { color: var(--danger); }
   .field.stack { grid-template-columns: 1fr; } .field.stack > :not(label):not(small) { width: 100%; }
-  .field.soon { opacity: .5; } .field.soon .tag { font-size: 12px; padding: 3px 9px; border-radius: 999px; border: 1px solid var(--hairline); }
   .field .control { grid-row: 1 / span 2; grid-column: 2; display: flex; align-items: center; gap: 10px; }
   input[type="text"], input[type="password"], input[type="time"], select, textarea.box {
     font: inherit; color: inherit; padding: 8px 12px; border-radius: 12px; border: 1px solid var(--hairline);
@@ -195,7 +195,7 @@
   .btn.danger { background: var(--danger); color: #fff; border-color: transparent; }
   .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
   .pair { display: flex; flex-wrap: wrap; gap: 8px; } .pair input { flex: 1 1 200px; min-width: 0; }
-  input[type="email"] { font: inherit; color: inherit; padding: 8px 12px; border-radius: 12px; border: 1px solid var(--hairline); background: color-mix(in srgb, var(--fg) 4%, transparent); }
+  input[type="email"] { font: inherit; color: inherit; padding: 8px 12px; border-radius: 12px; border: 1px solid var(--hairline); background: color-mix(in srgb, var(--ink) 4%, transparent); }
   .check { display: grid; grid-template-columns: 22px 1fr; gap: 0 8px; padding: 8px 0; border-top: 1px solid var(--hairline); font-size: 14px; }
   .check:first-child { border-top: 0; } .check small { grid-column: 2; color: var(--muted); font-size: 12.5px; overflow-wrap: anywhere; }
   .check .mark.ok { color: var(--ok); } .check .mark.bad { color: var(--danger); } .check .mark { font-weight: 700; }
@@ -211,6 +211,19 @@
   .group + .fact { border-top: 0; }
   .fact select.scope { padding: 5px 26px 5px 10px; font-size: 12.5px; border-radius: 999px; }
   .fact .arrow { color: var(--muted); padding: 0 4px; }
+  /* 设置页：点进去的第二层。navrow 是第一层里通往第二层的那一行，右边一个小箭头，下面一行写着现在的状态 */
+  .navrow { display: grid; grid-template-columns: 1fr auto; gap: 2px 14px; align-items: center; width: 100%; padding: 11px 0; border: 0;
+    border-top: 1px solid var(--hairline); background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+  .navrow .name { font-weight: 550; } .navrow small { grid-column: 1; color: var(--muted); font-size: 12.5px; }
+  .navrow small.err { color: var(--danger); }
+  .navrow::after { content: "›"; grid-column: 2; grid-row: 1 / span 2; color: var(--muted); font-size: 22px; line-height: 1; transition: transform .25s var(--spring); }
+  .navrow:hover::after, .navrow:focus-visible::after { transform: translateX(4px); }
+  .panel h2 + .navrow { border-top: 0; }
+  .subhead { max-width: 640px; margin: 0 auto 10px; }
+  .subpage { animation: slide-in .34s var(--spring) both; }
+  #settingsRoot.returning { animation: slide-back .34s var(--spring) both; }
+  @keyframes slide-in { from { opacity: 0; transform: translateX(28px); } to { opacity: 1; transform: none; } }
+  @keyframes slide-back { from { opacity: 0; transform: translateX(-28px); } to { opacity: 1; transform: none; } }
   .paircode { grid-column: 1; font: 600 30px ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: 6px; margin: 8px 0 2px; user-select: all; }
   /* 人设、印象、约定、经历共用的几样：编辑框占满一行；苗头和了结的条目淡一点；小标签；按月折叠 */
   .fact textarea.box { width: 100%; min-height: 76px; grid-column: 1; }
@@ -266,7 +279,7 @@
   <section id="view-memory" class="page" hidden>
     <div class="panel glass">
       <h2>人设</h2>
-      <p class="lead">它是谁。每一项都可以直接改，聊天里说一句「你性格再损一点」也行；它说过的关于自己的话会记在下面，以后保持一致。</p>
+      <p class="lead">它是谁。每一项都可以在这里直接改；聊天里改不了——聊天里能改的是它说话的样子（说话风格、表情、怎么称呼你，和你提的要求）。它说过的关于自己的话会记在下面，以后保持一致。</p>
       <div id="persona"></div>
     </div>
     <div class="panel glass">
@@ -315,45 +328,16 @@
   </section>
 
   <section id="view-settings" class="page" hidden>
+    <!-- 第一层只放天天会动的开关；填一次就不动的（账号、邮箱）、不常改的细节、各种记录，都在点进去的第二层。 -->
+    <div id="settingsRoot">
     <div class="panel glass">
-      <h2>连接</h2>
-      <p class="lead">Alf 运行需要的账号和权限。改了这里的三项要重启才生效，下面的按钮会帮你重启。</p>
-      <div class="field stack"><label for="envDeepseek">DeepSeek key</label><small id="envDeepseekState"></small>
-        <input id="envDeepseek" type="password" autocomplete="off" placeholder="粘贴新的 key 来替换；留空表示不改"></div>
-      <div class="field stack"><label for="envJev">Jev key（可选）</label><small id="envJevState"></small>
-        <input id="envJev" type="password" autocomplete="off" placeholder="粘贴新的 key 来替换；留空表示不改"></div>
-      <div class="field stack"><label for="envOwner">你的 iMessage 地址</label><small>Alf 只听这个地址的话，提醒也发到这里。手机号带国家码，如 +61412345678。</small>
-        <input id="envOwner" type="text" autocomplete="off" placeholder="+61412345678 或 Apple ID 邮箱"></div>
-      <div id="envPending" class="notice" hidden>有改动还没生效，需要重启。</div>
-      <div class="actions"><button id="envSave" class="btn primary">保存并重启</button><button id="doctorRun" class="btn">检查一遍</button>
-        <button id="testMessage" class="btn">发一条测试消息</button></div>
-      <div id="checks" style="margin-top:12px"></div>
-      <div id="privacyHelp" hidden>
-        <div class="notice">读「信息」数据库需要「完全磁盘访问权限」。点下面的按钮打开设置页，按 <b>+</b>，再按 <b>⌘⇧G</b> 粘贴这个路径并添加，然后回来点"保存并重启"：<br><code class="path" id="pythonPath"></code></div>
-        <div class="actions"><button id="openPrivacy" class="btn">打开权限设置</button></div>
-      </div>
-    </div>
-
-    <div class="panel glass">
-      <h2>邮箱</h2>
-      <p class="lead">Alf 每隔几分钟看一次收件箱。需要你处理的信，它会告诉你谁发的、要你做什么、什么时候截止，有截止时间的顺手建好提醒；广告不打扰，夜里收到的早上再说。回信由它起草，你回"发"才会发出。这里填的是邮箱给的<b>授权码 / 应用专用密码</b>，不是登录密码；改了要重启。</p>
-      <div class="field stack"><label for="mailGmailUser">Gmail</label><small id="mailGmailState">Google 账号 → 安全性 → 两步验证 → 应用专用密码</small>
-        <div class="pair"><input id="mailGmailUser" type="email" autocomplete="off" placeholder="you@gmail.com"><input id="mailGmailPass" type="password" autocomplete="off" placeholder="应用专用密码；留空表示不改"></div></div>
-      <div class="field stack"><label for="mail163User">163 邮箱</label><small id="mail163State">网页版 设置 → POP3/SMTP/IMAP → 开启 IMAP/SMTP 服务，拿到授权码</small>
-        <div class="pair"><input id="mail163User" type="email" autocomplete="off" placeholder="you@163.com"><input id="mail163Pass" type="password" autocomplete="off" placeholder="授权码；留空表示不改"></div></div>
-      <div class="field stack"><label for="mailQqUser">QQ 邮箱</label><small id="mailQqState">网页版 设置 → 账号 → 开启 IMAP/SMTP 服务，生成授权码</small>
-        <div class="pair"><input id="mailQqUser" type="email" autocomplete="off" placeholder="12345@qq.com"><input id="mailQqPass" type="password" autocomplete="off" placeholder="授权码；留空表示不改"></div></div>
-      <div class="field"><label for="mailEvery">多久查一次新邮件</label><small>改了立刻生效</small>
-        <div class="control"><select id="mailEvery"><option value="120">2 分钟</option><option value="300">5 分钟</option><option value="900">15 分钟</option><option value="1800">30 分钟</option></select></div></div>
-      <div class="field"><label>每天汇总没急着说的邮件</label><small>要紧的信（等回复、快截止、退信、异常登录）会立刻用一两句话告诉你；其余的攒到这个时间一起说，广告和通知只报个数</small>
-        <div class="control"><input type="time" data-pref-time="email.report_at" aria-label="邮件汇总时间"><button class="switch" role="switch" data-pref="email.report" aria-label="每天汇总邮件"></button></div></div>
-      <div class="actions"><button id="mailSave" class="btn primary">保存并重启</button><button id="mailTest" class="btn">测试连接</button></div>
-      <div id="mailChecks" style="margin-top:12px"></div>
+      <h2>账号</h2>
+      <button class="navrow" data-sub="connect"><span class="name">连接</span><small id="sumConnect">DeepSeek、Jev、iMessage 地址</small></button>
+      <button class="navrow" data-sub="mail"><span class="name">邮箱</span><small id="sumMail">让它替你看信、起草回信</small></button>
     </div>
 
     <div class="panel glass">
       <h2>说话风格</h2>
-      <p class="lead">改了下一句话就生效。</p>
       <div class="field"><span class="name">语气</span><small id="styleHint"></small>
         <div class="control"><div class="seg" id="stylePreset" role="radiogroup" aria-label="语气">
           <button role="radio" data-value="friend">像朋友</button><button role="radio" data-value="brief">简短直接</button><button role="radio" data-value="secretary">像秘书</button></div></div></div>
@@ -361,13 +345,15 @@
         <div class="control"><input id="styleName" type="text" maxlength="20" style="width:150px"></div></div>
       <div class="field"><span class="name">用表情符号</span><small>关掉后回复里不出现 😄 这类符号</small>
         <div class="control"><button class="switch" role="switch" data-pref="style.emoji" aria-label="用表情符号"></button></div></div>
+      <div class="field"><span class="name">复核说话语气</span><small>对聊天回复额外检查一次人设，可能增加等待时间</small>
+        <div class="control"><button class="switch" role="switch" data-pref="style.review" aria-label="复核说话语气"></button></div></div>
       <div class="field stack"><label for="styleExtra">额外要求</label><small>用你自己的话写，比如"别老追问我""提醒时带上地点"。</small>
         <textarea id="styleExtra" class="box" maxlength="500"></textarea></div>
     </div>
 
     <div class="panel glass">
       <h2>主动消息</h2>
-      <p class="lead">没人说话时，Alf 每隔一阵想一次要不要找你。先过硬规则（安静时段、每天上限、最小间隔），再由 DeepSeek 按人设和手头的信息决定说什么，最后由 Jev 给"现在发合不合适"打分，过了活跃度对应的门槛才发。</p>
+      <p class="lead">没人说话时，它隔一阵想一次要不要找你。</p>
       <div class="field"><span class="name">主动找你</span><small id="levelHint"></small>
         <div class="control"><button class="switch" role="switch" data-pref="proactive.enabled" aria-label="主动找你"></button></div></div>
       <div class="field stack"><span class="name">活跃度</span><small>越活跃，门槛越低、每天能说的越多。最近几条都没人理时，间隔会自动加倍。</small>
@@ -375,48 +361,26 @@
           <button role="radio" data-value="quiet">安静</button><button role="radio" data-value="normal">适中</button><button role="radio" data-value="active">活跃</button><button role="radio" data-value="chatty">很活跃</button></div></div></div>
       <div class="field"><span class="name">安静时段</span><small>这段时间不主动说话；你自己设的提醒照常响</small>
         <div class="control"><input type="time" data-pref-time="quiet.start" aria-label="安静时段开始"><span>到</span><input type="time" data-pref-time="quiet.end" aria-label="安静时段结束"></div></div>
+      <button class="navrow" data-sub="sources"><span class="name">它参考的信息</span><small id="sumSources">日历、提醒事项、日子、新闻</small></button>
+      <button class="navrow" data-sub="judgments"><span class="name">判断记录</span><small id="sumJudgments">它每次想找你时是怎么判断的</small></button>
+    </div>
 
-      <h3>它参考的信息（通过 MCP 汇总，每半小时一次）</h3>
-      <div class="field"><span class="name">日历</span><small id="srcCalendar">这台 Mac「日历」里的日程：有变动会告诉你，开始前提醒；你说"加到日历"它会直接写进去</small>
-        <div class="control"><button class="switch" role="switch" data-pref="sources.calendar" aria-label="日历"></button></div></div>
-      <div class="field"><span class="name">提醒事项</span><small id="srcReminders">「提醒事项」App 里快到期的条目；你说"加到提醒事项"它会直接写进去</small>
-        <div class="control"><button class="switch" role="switch" data-pref="sources.reminders" aria-label="提醒事项"></button></div></div>
-      <div id="calendarConnect" class="actions" hidden style="margin:0 0 10px"><button id="calendarConnectBtn" class="btn primary">授权日历和提醒事项</button></div>
-      <div class="field"><span class="name">今天是什么日子</span><small id="srcDays">农历、节气、节日、公共假期</small>
-        <div class="control"><button class="switch" role="switch" data-pref="sources.days" aria-label="今天是什么日子"></button></div></div>
-      <div class="field"><span class="name">新闻</span><small id="srcNews">只取标题；只有和下面主题有关的大事才会提</small>
-        <div class="control"><button class="switch" role="switch" data-pref="sources.news" aria-label="新闻"></button></div></div>
-      <div class="field stack"><span class="name">关心的新闻主题</span><div class="chips left" id="newsTopics"></div></div>
-
-      <h3>固定的播报</h3>
+    <div class="panel glass">
+      <h2>播报和提醒</h2>
       <div class="field"><span class="name">每天早报</span><small>一段梳理和建议，加上当天的日程和提醒；没什么可说就不发</small>
         <div class="control"><input type="time" data-pref-time="briefing.at" aria-label="早报时间"><button class="switch" role="switch" data-pref="briefing.enabled" aria-label="每天早报"></button></div></div>
       <div class="field"><span class="name">每晚记忆汇总</span><small>"今天我记下了这些"，回复就能纠正；没记新东西就不发</small>
         <div class="control"><input type="time" data-pref-time="digest.at" aria-label="汇总时间"><button class="switch" role="switch" data-pref="digest.enabled" aria-label="每晚记忆汇总"></button></div></div>
-      <div class="field"><label for="checkEvery">多久检查一次到期提醒</label><small>也就是提醒最多会晚这么久</small>
-        <div class="control"><select id="checkEvery"><option value="5">5 秒</option><option value="10">10 秒</option><option value="30">30 秒</option><option value="60">1 分钟</option></select></div></div>
-      <div class="field"><span class="name">同时弹 Mac 通知</span><small>提醒到点时，除了发 iMessage 也在这台 Mac 上弹通知</small>
-        <div class="control"><button class="switch" role="switch" data-pref="notify.desktop" aria-label="同时弹 Mac 通知"></button></div></div>
-      <div class="field"><span class="name">日程开始前提醒</span><small>日历上的日程快开始时叫你；全天日程不提醒</small>
-        <div class="control"><select id="calendarLead" aria-label="提前多久"><option value="5">提前 5 分钟</option><option value="10">提前 10 分钟</option><option value="15">提前 15 分钟</option><option value="30">提前 30 分钟</option><option value="60">提前 1 小时</option></select>
-          <button class="switch" role="switch" data-pref="calendar.alerts" aria-label="日程开始前提醒"></button></div></div>
-      <div class="field"><span class="name">提醒后追问</span><small>提醒发出后你一直没说话，过一阵问一句"做了吗"；第二天早报再提一次，之后不再追</small>
-        <div class="control"><select id="followupAfter" aria-label="多久后追问"><option value="15">15 分钟后</option><option value="30">30 分钟后</option><option value="60">1 小时后</option><option value="120">2 小时后</option></select>
-          <button class="switch" role="switch" data-pref="followup.enabled" aria-label="提醒后追问"></button></div></div>
-
-      <h3>你觉得有没有用</h3>
-      <p class="lead" id="feedbackLine">对 Alf 主动发的消息长按点 👎（或回一句"没用"）就会计入。</p>
-
-      <h3>最近的判断</h3>
-      <div id="proactiveLog"></div>
+      <div class="field"><label>每天汇总没急着说的邮件</label><small>要紧的信（等回复、快截止、退信、异常登录）会立刻用一两句话告诉你；其余的攒到这个时间一起说，广告和通知只报个数</small>
+        <div class="control"><input type="time" data-pref-time="email.report_at" aria-label="邮件汇总时间"><button class="switch" role="switch" data-pref="email.report" aria-label="每天汇总邮件"></button></div></div>
+      <button class="navrow" data-sub="reminders"><span class="name">提醒的细节</span><small id="sumReminders">多久检查一次、提前多久、要不要追问</small></button>
     </div>
 
     <div class="panel glass">
       <h2>上网查</h2>
       <div class="field"><span class="name">需要时上网查</span><small>问到天气、新闻、价格这类要最新信息的事，让 DeepSeek 去搜，再由 Alf 用自己的话讲给你。按搜索条数计费；搜索的问题会发给 DeepSeek</small>
         <div class="control"><button class="switch" role="switch" data-pref="search.enabled" aria-label="需要时上网查"></button></div></div>
-      <h3>最近查过的</h3>
-      <div id="searchLog"></div>
+      <button class="navrow" data-sub="searches"><span class="name">查过什么</span><small id="sumSearches">最近上网查过的问题和出处</small></button>
     </div>
 
     <div class="panel glass">
@@ -433,13 +397,104 @@
     </div>
 
     <div class="panel glass">
-      <h2>记忆和提醒</h2>
+      <h2>记忆</h2>
       <div class="field"><span class="name">自动记忆</span><small>从聊天里自动记下关于你的长期信息；关掉后只在你纠正时才改记忆</small>
         <div class="control"><button class="switch" role="switch" data-pref="memory.auto" aria-label="自动记忆"></button></div></div>
       <div class="field"><span class="name">按意思找</span><small id="semanticHint">翻旧记忆、旧对话、旧邮件时，换了说法也找得到。用的是本机的嵌入模型，内容不出这台 Mac</small>
         <div class="control"><button class="switch" role="switch" data-pref="memory.semantic" aria-label="按意思找"></button></div></div>
+    </div>
+    </div>
+
+    <div class="subpage" id="sub-connect" hidden>
+      <div class="subhead"><button class="pill back" data-back>‹ 设置</button></div>
+      <div class="panel glass">
+        <h2>连接</h2>
+        <p class="lead">Alf 运行需要的账号和权限。改了这里的三项要重启才生效，下面的按钮会帮你重启。</p>
+      <div class="field stack"><label for="envDeepseek">DeepSeek key</label><small id="envDeepseekState"></small>
+        <input id="envDeepseek" type="password" autocomplete="off" placeholder="粘贴新的 key 来替换；留空表示不改"></div>
+      <div class="field stack"><label for="envJev">Jev key（可选）</label><small id="envJevState"></small>
+        <input id="envJev" type="password" autocomplete="off" placeholder="粘贴新的 key 来替换；留空表示不改"></div>
+      <div class="field stack"><label for="envOwner">你的 iMessage 地址</label><small>Alf 只听这个地址的话，提醒也发到这里。手机号带国家码，如 +61412345678。</small>
+        <input id="envOwner" type="text" autocomplete="off" placeholder="+61412345678 或 Apple ID 邮箱"></div>
+      <div id="envPending" class="notice" hidden>有改动还没生效，需要重启。</div>
+      <div class="actions"><button id="envSave" class="btn primary">保存并重启</button><button id="doctorRun" class="btn">检查一遍</button>
+        <button id="testMessage" class="btn">发一条测试消息</button></div>
+      <div id="checks" style="margin-top:12px"></div>
+      <div id="privacyHelp" hidden>
+        <div class="notice">读「信息」数据库需要「完全磁盘访问权限」。点下面的按钮打开设置页，按 <b>+</b>，再按 <b>⌘⇧G</b> 粘贴这个路径并添加，然后回来点"保存并重启"：<br><code class="path" id="pythonPath"></code></div>
+        <div class="actions"><button id="openPrivacy" class="btn">打开权限设置</button></div>
+      </div>
+      </div>
+    </div>
+    <div class="subpage" id="sub-mail" hidden>
+      <div class="subhead"><button class="pill back" data-back>‹ 设置</button></div>
+      <div class="panel glass">
+        <h2>邮箱</h2>
+        <p class="lead">它每隔几分钟看一次收件箱：要你处理的信会告诉你，回信由它起草、你回「发」才发出。这里填的是邮箱给的<b>授权码 / 应用专用密码</b>，不是登录密码；改了要重启。</p>
+      <div class="field stack"><label for="mailGmailUser">Gmail</label><small id="mailGmailState">Google 账号 → 安全性 → 两步验证 → 应用专用密码</small>
+        <div class="pair"><input id="mailGmailUser" type="email" autocomplete="off" placeholder="you@gmail.com"><input id="mailGmailPass" type="password" autocomplete="off" placeholder="应用专用密码；留空表示不改"></div></div>
+      <div class="field stack"><label for="mail163User">163 邮箱</label><small id="mail163State">网页版 设置 → POP3/SMTP/IMAP → 开启 IMAP/SMTP 服务，拿到授权码</small>
+        <div class="pair"><input id="mail163User" type="email" autocomplete="off" placeholder="you@163.com"><input id="mail163Pass" type="password" autocomplete="off" placeholder="授权码；留空表示不改"></div></div>
+      <div class="field stack"><label for="mailQqUser">QQ 邮箱</label><small id="mailQqState">网页版 设置 → 账号 → 开启 IMAP/SMTP 服务，生成授权码</small>
+        <div class="pair"><input id="mailQqUser" type="email" autocomplete="off" placeholder="12345@qq.com"><input id="mailQqPass" type="password" autocomplete="off" placeholder="授权码；留空表示不改"></div></div>
+      <div class="field"><label for="mailEvery">多久查一次新邮件</label><small>改了立刻生效</small>
+        <div class="control"><select id="mailEvery"><option value="120">2 分钟</option><option value="300">5 分钟</option><option value="900">15 分钟</option><option value="1800">30 分钟</option></select></div></div>
+      <div class="actions"><button id="mailSave" class="btn primary">保存并重启</button><button id="mailTest" class="btn">测试连接</button></div>
+      <div id="mailChecks" style="margin-top:12px"></div>
+      </div>
+    </div>
+    <div class="subpage" id="sub-sources" hidden>
+      <div class="subhead"><button class="pill back" data-back>‹ 设置</button></div>
+      <div class="panel glass">
+        <h2>它参考的信息</h2>
+        <p class="lead">通过 MCP 汇总，每半小时一次。主动找你和早报时，它看的就是这些。</p>
+      <div class="field"><span class="name">日历</span><small id="srcCalendar">这台 Mac「日历」里的日程：有变动会告诉你，开始前提醒；你说"加到日历"它会直接写进去</small>
+        <div class="control"><button class="switch" role="switch" data-pref="sources.calendar" aria-label="日历"></button></div></div>
+      <div class="field"><span class="name">提醒事项</span><small id="srcReminders">「提醒事项」App 里快到期的条目；你说"加到提醒事项"它会直接写进去</small>
+        <div class="control"><button class="switch" role="switch" data-pref="sources.reminders" aria-label="提醒事项"></button></div></div>
+      <div id="calendarConnect" class="actions" hidden style="margin:0 0 10px"><button id="calendarConnectBtn" class="btn primary">授权日历和提醒事项</button></div>
+      <div class="field"><span class="name">今天是什么日子</span><small id="srcDays">农历、节气、节日、公共假期</small>
+        <div class="control"><button class="switch" role="switch" data-pref="sources.days" aria-label="今天是什么日子"></button></div></div>
+      <div class="field"><span class="name">新闻</span><small id="srcNews">只取标题；只有和下面主题有关的大事才会提</small>
+        <div class="control"><button class="switch" role="switch" data-pref="sources.news" aria-label="新闻"></button></div></div>
+      <div class="field stack"><span class="name">关心的新闻主题</span><div class="chips left" id="newsTopics"></div></div>
+      </div>
+    </div>
+    <div class="subpage" id="sub-judgments" hidden>
+      <div class="subhead"><button class="pill back" data-back>‹ 设置</button></div>
+      <div class="panel glass">
+        <h2>判断记录</h2>
+        <p class="lead">先过硬规则（安静时段、每天上限、最小间隔），再由 DeepSeek 决定说什么，最后由 Jev 给「现在发合不合适」打分，过了活跃度对应的门槛才发。</p>
+        <p class="lead" id="feedbackLine">对 Alf 主动发的消息长按点 👎（或回一句"没用"）就会计入。</p>
+        <h3>最近的判断</h3>
+        <div id="proactiveLog"></div>
+      </div>
+    </div>
+    <div class="subpage" id="sub-reminders" hidden>
+      <div class="subhead"><button class="pill back" data-back>‹ 设置</button></div>
+      <div class="panel glass">
+        <h2>提醒的细节</h2>
+      <div class="field"><label for="checkEvery">多久检查一次到期提醒</label><small>也就是提醒最多会晚这么久</small>
+        <div class="control"><select id="checkEvery"><option value="5">5 秒</option><option value="10">10 秒</option><option value="30">30 秒</option><option value="60">1 分钟</option></select></div></div>
+      <div class="field"><span class="name">同时弹 Mac 通知</span><small>提醒到点时，除了发 iMessage 也在这台 Mac 上弹通知</small>
+        <div class="control"><button class="switch" role="switch" data-pref="notify.desktop" aria-label="同时弹 Mac 通知"></button></div></div>
+      <div class="field"><span class="name">日程开始前提醒</span><small>日历上的日程快开始时叫你；全天日程不提醒</small>
+        <div class="control"><select id="calendarLead" aria-label="提前多久"><option value="5">提前 5 分钟</option><option value="10">提前 10 分钟</option><option value="15">提前 15 分钟</option><option value="30">提前 30 分钟</option><option value="60">提前 1 小时</option></select>
+          <button class="switch" role="switch" data-pref="calendar.alerts" aria-label="日程开始前提醒"></button></div></div>
+      <div class="field"><span class="name">提醒后追问</span><small>提醒发出后你一直没说话，过一阵问一句"做了吗"；第二天早报再提一次，之后不再追</small>
+        <div class="control"><select id="followupAfter" aria-label="多久后追问"><option value="15">15 分钟后</option><option value="30">30 分钟后</option><option value="60">1 小时后</option><option value="120">2 小时后</option></select>
+          <button class="switch" role="switch" data-pref="followup.enabled" aria-label="提醒后追问"></button></div></div>
       <div class="field"><label for="defaultHour">没说几点时，默认提醒时间</label><small>比如"明天提醒我交作业"</small>
         <div class="control"><select id="defaultHour"></select></div></div>
+      </div>
+    </div>
+    <div class="subpage" id="sub-searches" hidden>
+      <div class="subhead"><button class="pill back" data-back>‹ 设置</button></div>
+      <div class="panel glass">
+        <h2>查过什么</h2>
+        <p class="lead">问的是什么、实际搜了哪几条、看了哪几个网页。</p>
+        <div id="searchLog"></div>
+      </div>
     </div>
   </section>
 
@@ -538,7 +593,9 @@ function render(item) {
     if (cut >= 0) card.append(el('div', 'card-rest', item.text.slice(cut + 1)));
     row.append(card);
   } else {
-    row.append(el('div', 'bubble' + (item.role === 'user' ? '' : ' glass'), item.text));
+    // 它的一条回复在手机上是分几条发的（parts）：这里也一条一个气泡。
+    for (const part of (item.parts && item.parts.length ? item.parts : [item.text]))
+      row.append(el('div', 'bubble' + (item.role === 'user' ? '' : ' glass'), part));
   }
   row.append(el('div', 'meta', (item.source === 'voice' ? '🎙 ' : '') + clock(when)));
   list.append(row);
@@ -759,17 +816,42 @@ document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('shee
 
 // —— 页面切换 ——
 const VIEWS = ['chat', 'memory', 'settings'];
-function show(view) {
+// 设置页点进去的第二层。地址写成 #settings/connect：浏览器的后退键能退回第一层，刷新也还在原地。
+const SUBPAGES = ['connect', 'mail', 'sources', 'judgments', 'reminders', 'searches'];
+let subNow = null, settingsScroll = 0;
+function showSub(sub) {
+  const next = SUBPAGES.includes(sub) ? sub : null;
+  if (next === subNow && $('settingsRoot').hidden === !!next) return;
+  const page = $('view-settings');
+  if (next && !subNow) settingsScroll = page.scrollTop;            // 进第二层前记下第一层滚到哪了
+  $('settingsRoot').hidden = !!next;
+  $('settingsRoot').classList.toggle('returning', !next && !!subNow);   // 退回来时从左边滑入，和进去的方向相反
+  for (const name of SUBPAGES) $('sub-' + name).hidden = name !== next;
+  page.scrollTop = next ? 0 : settingsScroll;
+  subNow = next;
+}
+function show(route) {
+  let [view, sub] = String(route || '').split('/');
   if (!VIEWS.includes(view)) view = 'chat';
+  if (view !== 'settings' || !SUBPAGES.includes(sub)) sub = null;
   document.querySelectorAll('.tabs button').forEach((b) => b.setAttribute('aria-selected', b.dataset.view === view));
   tl.hidden = document.querySelector('.composer').hidden = view !== 'chat';
   $('view-memory').hidden = view !== 'memory';
   $('view-settings').hidden = view !== 'settings';
-  if (location.hash.slice(1) !== view) history.replaceState(null, '', '#' + view);
+  showSub(sub);
+  const want = view + (sub ? '/' + sub : '');
+  if (location.hash.slice(1) !== want) history.replaceState(null, '', '#' + want);
   if (view === 'memory') loadFacts();
   if (view === 'settings') loadSettings();
   if (view === 'chat') { toBottom(false); input.focus(); }
 }
+document.querySelectorAll('.navrow').forEach((b) => { b.onclick = () => { location.hash = '#settings/' + b.dataset.sub; }; });
+document.querySelectorAll('[data-back]').forEach((b) => { b.onclick = () => { location.hash = '#settings'; }; });
+document.addEventListener('keydown', (e) => {      // 在第二层按 Esc 退回第一层（开着弹窗、正在输入框里打字时不抢）
+  if (e.key !== 'Escape' || !subNow || !$('sheet').hidden || !$('dialog').hidden) return;
+  if (['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)) return;
+  location.hash = '#settings';
+});
 document.querySelectorAll('.tabs button').forEach((b) => { b.onclick = () => show(b.dataset.view); });
 
 async function api(method, url, body) {
@@ -825,57 +907,48 @@ async function loadFacts() {
   group('已过时的', '', facts.filter((f) => !f.current));   // 经历单独一栏（见 showMoments）
   $('facts').replaceChildren(...(out.length ? out : [el('p', 'lead', '还没有记忆。跟 Alf 聊聊自己，它会慢慢记下来。')]));
 }
-// —— 学到的：等你点头的规矩、你提的要求、你纠正过的、聊天里改的设置 ——
+// —— 学到的、人设、它眼里的你、约定、经历：共用的列表行与原地编辑小零件 ——
 const day = (ts) => { const d = new Date(ts * 1000); return `${d.getMonth() + 1}月${d.getDate()}日`; };
-function showLessons(L) {
-  if (!L) return;
-  const out = [];
-  const group = (title, hint, rows) => { if (rows.length) { const h = el('div', 'group', title); h.append(el('small', null, hint)); out.push(h, ...rows); } };
-  const act = async (fn, done) => { try { await fn(); if (done) toast(done); } catch (e) { toast(friendly(e)); } loadFacts(); };
-  const row = (text, meta, buttons) => {
-    const r = el('div', 'fact'), control = el('div', 'control');
-    r.append(el('div', 'fact-text', text), el('small', null, meta.filter(Boolean).join(' · ')));
-    control.append(...buttons); r.append(control);
-    return r;
-  };
-  group('等你点头', '从几次纠正里归纳的，你同意才算数', L.proposals.map((p) => {
-    const yes = el('button', 'btn primary', '定下来'), no = el('button', 'btn', '不用');
-    yes.onclick = () => act(() => api('POST', `/api/lessons/proposals/${p.id}`, { accept: true }), '定成规矩了');
-    no.onclick = () => act(() => api('POST', `/api/lessons/proposals/${p.id}`, { accept: false }));
-    return row(p.text, [p.scope_label, `出自 ${p.count} 次纠正`, day(p.at) + '提的'], [yes, no]);
-  }));
-  group('你提的要求', '它会一直照做', L.rules.map((f) => {
-    // 范围可以直接改：模型有时会把"只管邮件"的要求记成"哪里都管"。
-    const scope = el('select', 'scope'); scope.setAttribute('aria-label', '这条要求管哪里');
-    for (const [key, label] of Object.entries(L.scopes)) { const o = el('option', null, label); o.value = key; scope.append(o); }
-    scope.value = f.scope;
-    scope.onchange = () => act(() => api('PATCH', `/api/memory/${f.id}`, { scope: scope.value }), '已更新');
-    const forget = el('button', 'btn', '忘掉');
-    forget.onclick = async () => { if (await confirmDialog('不再照这条要求做？', f.text, '忘掉')) act(() => api('DELETE', `/api/memory/${f.id}`), '已忘掉'); };
-    return row(f.text, [day(f.recorded_at) + '记下', f.source === 'voice' ? '语音' : '', f.quote ? `你当时说：「${f.quote}」` : ''], [scope, forget]);
-  }));
-  group('你纠正过的', '判断同类情况时会参考', L.examples.map((x) => {
-    const undo = el('button', 'btn', '撤销');
-    undo.onclick = () => act(() => api('DELETE', `/api/lessons/examples/${x.id}`), '已撤销');
-    const text = x.area === 'mail' ? `「${x.about}」这类信：以后${x.wish}` : `「${x.about}」`;
-    return row(text, [x.area_label, day(x.at), `你说：${x.said}`], [undo]);
-  }));
-  group('在聊天里改的设置', '设置页上也能改', L.settings.map((c) => {
-    const back = el('button', 'btn', '改回去');
-    back.onclick = () => act(() => api('POST', `/api/lessons/settings/${c.id}/undo`), '已改回去');
-    return row(`${c.label}：${c.old} → ${c.new}`, [day(c.at), c.quote ? `你当时说：「${c.quote}」` : ''], [back]);
-  }));
-  $('lessons').replaceChildren(...(out.length ? out : [el('p', 'lead', '还没有。在聊天里跟它说「以后别……」「这封不用马上告诉我」「邮件汇总改到晚上八点」，它听进去的会列在这里。')]));
-}
-// —— 人设、它眼里的你、约定、经历：四栏共用的小零件 ——
 const doThen = async (fn, done) => { try { await fn(); if (done) toast(done); } catch (e) { toast(friendly(e)); } loadFacts(); };
 function infoRow(text, meta, buttons, cls) {
   const r = el('div', 'fact' + (cls ? ' ' + cls : '')), control = el('div', 'control');
   r.append(el('div', 'fact-text', text), el('small', null, meta.filter(Boolean).join(' · ')));
-  control.append(...buttons); r.append(control);
+  if (buttons.length) { control.append(...buttons); r.append(control); }
   return r;
 }
 const heading = (title, hint) => { const h = el('div', 'group', title); if (hint) h.append(el('small', null, hint)); return h; };
+function showLessons(L) {
+  if (!L) return;
+  const out = [];
+  const group = (title, hint, rows) => { if (rows.length) out.push(heading(title, hint), ...rows); };
+  group('等你点头', '从几次纠正里归纳的，你同意才算数', L.proposals.map((p) => {
+    const yes = el('button', 'btn primary', '定下来'), no = el('button', 'btn', '不用');
+    yes.onclick = () => doThen(() => api('POST', `/api/lessons/proposals/${p.id}`, { accept: true }), '定成规矩了');
+    no.onclick = () => doThen(() => api('POST', `/api/lessons/proposals/${p.id}`, { accept: false }));
+    return infoRow(p.text, [p.scope_label, `出自 ${p.count} 次纠正`, day(p.at) + '提的'], [yes, no]);
+  }));
+  group('你提的要求', '它会一直照做', L.rules.map((f) => {
+    const scope = el('select', 'scope'); scope.setAttribute('aria-label', '这条要求管哪里');
+    for (const [key, label] of Object.entries(L.scopes)) { const o = el('option', null, label); o.value = key; scope.append(o); }
+    scope.value = f.scope;
+    scope.onchange = () => doThen(() => api('PATCH', `/api/memory/${f.id}`, { scope: scope.value }), '已更新');
+    const forget = el('button', 'btn', '忘掉');
+    forget.onclick = async () => { if (await confirmDialog('不再照这条要求做？', f.text, '忘掉')) doThen(() => api('DELETE', `/api/memory/${f.id}`), '已忘掉'); };
+    return infoRow(f.text, [day(f.recorded_at) + '记下', f.source === 'voice' ? '语音' : '', f.quote ? `你当时说：「${f.quote}」` : ''], [scope, forget]);
+  }));
+  group('你纠正过的', '判断同类情况时会参考', L.examples.map((x) => {
+    const undo = el('button', 'btn', '撤销');
+    undo.onclick = () => doThen(() => api('DELETE', `/api/lessons/examples/${x.id}`), '已撤销');
+    const text = x.area === 'mail' ? `「${x.about}」这类信：以后${x.wish}` : `「${x.about}」`;
+    return infoRow(text, [x.area_label, day(x.at), `你说：${x.said}`], [undo]);
+  }));
+  group('在聊天里改的设置', '设置页上也能改', L.settings.map((c) => {
+    const back = el('button', 'btn', '改回去');
+    back.onclick = () => doThen(() => api('POST', `/api/lessons/settings/${c.id}/undo`), '已改回去');
+    return infoRow(`${c.label}：${c.old} → ${c.new}`, [day(c.at), c.quote ? `你当时说：「${c.quote}」` : ''], [back]);
+  }));
+  $('lessons').replaceChildren(...(out.length ? out : [el('p', 'lead', '还没有。在聊天里跟它说「以后别……」「这封不用马上告诉我」「邮件汇总改到晚上八点」，它听进去的会列在这里。')]));
+}
 // 把一行里的文字换成编辑框；save(value) 负责存。multiline 用多行框（人设的一段话），否则单行。
 function editInPlace(row, value, limit, multiline, save) {
   const text = row.querySelector('.fact-text'), control = row.querySelector('.control');
@@ -1043,24 +1116,9 @@ function factRow(f) {
   row.append(text, el('small', null, meta.join(' · ')));
   if (!f.current) return row;
   const control = el('div', 'control'), edit = el('button', 'btn', '改'), forget = el('button', 'btn', '忘掉');
-  edit.onclick = () => {
-    const box = el('input'); box.type = 'text'; box.value = f.text; box.maxLength = 200;
-    const save = el('button', 'btn primary', '保存'), cancel = el('button', 'btn', '取消');
-    text.replaceWith(box); control.replaceChildren(save, cancel); box.focus();
-    cancel.onclick = loadFacts;
-    const commit = async () => {
-      const value = box.value.trim();
-      if (!value || value === f.text) { loadFacts(); return; }
-      try { await api('PATCH', `/api/memory/${f.id}`, { text: value }); toast('已更新'); } catch (e) { toast(friendly(e)); }
-      loadFacts();
-    };
-    save.onclick = commit;
-    box.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) commit(); if (e.key === 'Escape') loadFacts(); });
-  };
+  edit.onclick = () => editInPlace(row, f.text, 200, false, (v) => api('PATCH', `/api/memory/${f.id}`, { text: v }));
   forget.onclick = async () => {
-    if (!await confirmDialog('忘掉这条记忆？', f.text, '忘掉')) return;
-    try { await api('DELETE', `/api/memory/${f.id}`); toast('已忘掉'); } catch (e) { toast(friendly(e)); }
-    loadFacts();
+    if (await confirmDialog('忘掉这条记忆？', f.text, '忘掉')) doThen(() => api('DELETE', `/api/memory/${f.id}`), '已忘掉');
   };
   control.append(edit, forget);
   row.append(control);
@@ -1103,6 +1161,7 @@ function paintPrefs() {
     return chip;
   }));
   paintLevelHint();
+  paintSummaries();
 }
 const NEWS_TOPICS = ['科技与 AI', '财经与市场', '国内要闻', '澳洲本地'];
 const OUTCOMES = { sent: '发了', held: '想说但忍住了', silent: '没开口' };
@@ -1116,6 +1175,7 @@ function paintLevelHint() {
 async function loadProactive() {
   try { proactiveNow = await api('GET', '/api/proactive'); } catch (e) { return; }
   paintLevelHint();
+  paintSummaries();
   const state = proactiveNow.sources.state;
   const describe = (name, fallback) => (state[name] && state[name] !== 'ok' ? '出问题了：' + state[name] : fallback);
   $('srcCalendar').textContent = describe('calendar', '这台 Mac「日历」里的日程：有变动会告诉你，开始前提醒；你说"加到日历"它会直接写进去');
@@ -1183,6 +1243,37 @@ function paintSetup() {
     const code = env[`ALF_${name}_PASSWORD`];
     if (code.set) $(`mail${id}State`).textContent = `授权码已填（${code.length} 位）` + (env[`ALF_${name}_USER`].set ? '' : '，还差邮箱地址');
   }
+  paintSummaries();
+}
+// 第一层通往第二层的那几行，下面各有一句"现在是什么样"：不点进去也知道要不要管。
+// 哪份数据先回来就先画哪几行，没回来的先不动。
+let searchesNow = null;
+function paintSummaries() {
+  const set = (id, text, bad) => { $(id).textContent = text; $(id).className = bad ? 'err' : ''; };
+  if (setupNow) {
+    const env = setupNow.env;
+    const missing = [env.DEEPSEEK_API_KEY.set ? '' : 'DeepSeek key', env.ALF_IMESSAGE_OWNER.set ? '' : 'iMessage 地址'].filter(Boolean);
+    set('sumConnect', setupNow.pending_restart ? '有改动还没生效，要重启'
+      : missing.length ? `还没填：${missing.join('、')}` : `DeepSeek${env.TYPESAFE_API_KEY.set ? '、Jev' : ''}、iMessage 地址都填好了`,
+      setupNow.pending_restart || missing.length);
+    const boxes = MAILBOXES.filter(([name]) => env[`ALF_${name}_USER`].set && env[`ALF_${name}_PASSWORD`].set).map(([name]) => (name === 'GMAIL' ? 'Gmail' : name));
+    set('sumMail', boxes.length ? `已接 ${boxes.join('、')}` : '还没接。接上之后它替你看信、起草回信');
+  }
+  if (prefsNow && 'sources.calendar' in prefsNow) {
+    const on = [['calendar', '日历'], ['reminders', '提醒事项'], ['days', '日子'], ['news', '新闻']].filter(([k]) => prefsNow['sources.' + k]);
+    const state = proactiveNow?.sources?.state || {};
+    const broken = on.filter(([k]) => state[k] && state[k] !== 'ok').map(([, label]) => label);
+    set('sumSources', broken.length ? `${broken.join('、')}出了问题，点进去看` : on.length ? on.map(([, label]) => label).join('、') : '都关着',
+      broken.length);
+    const hour = String(prefsNow['reminders.default_hour']).padStart(2, '0');
+    set('sumReminders', [prefsNow['calendar.alerts'] ? `日程提前 ${prefsNow['calendar.lead_minutes']} 分钟叫你` : '日程开始前不提醒',
+      prefsNow['followup.enabled'] ? `没回应 ${prefsNow['followup.after_minutes']} 分钟后追问` : '不追问', `没说几点就定在 ${hour}:00`].join(' · '));
+  }
+  if (proactiveNow) {
+    const fb = proactiveNow.feedback;
+    set('sumJudgments', fb && fb.sent ? `过去 ${fb.days} 天主动发了 ${fb.sent} 条，你觉得没用的 ${fb.down} 条` : '过去 7 天还没有主动消息');
+  }
+  if (searchesNow) set('sumSearches', searchesNow.length ? `最近查过 ${searchesNow.length} 条` : '还没查过');
 }
 // 设置页里的三个邮箱：环境变量名里的写法 → 页面元素 id 里的写法
 const MAILBOXES = [['GMAIL', 'Gmail'], ['163', '163'], ['QQ', 'Qq']];
@@ -1260,6 +1351,7 @@ async function loadRetrieval() {
 async function loadSearches() {
   let rows;
   try { rows = (await api('GET', '/api/search/recent')).searches; } catch (e) { return; }
+  searchesNow = rows; paintSummaries();
   $('searchLog').replaceChildren(...(rows.length ? rows.map((s) => {
     const row = el('div', 'entry'), d = new Date(s.at * 1000);
     row.append(el('div', null, s.question));

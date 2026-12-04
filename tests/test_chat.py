@@ -3,12 +3,14 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from alf import chat, timeline
-from alf.agent import Agent, Turn
-from alf.chat import ChatAgent, make_agent
-from alf.heartbeat import JobState, save_state
-from alf.decide import DecisionError
-from alf.llm import LLMError
+from alf import prompts
+from alf.agent import chat
+from alf.storage import timeline
+from alf.agent.offline import Agent, Turn
+from alf.agent.chat import ChatAgent, make_agent
+from alf.scheduler.heartbeat import JobState, save_state
+from alf.models.decide import DecisionError
+from alf.models.llm import LLMError
 
 from .conftest import NOW, TZ, FakeLLM, Scripted
 
@@ -38,16 +40,19 @@ def test_model_sees_time_reminders_memory_and_the_message(make_chat):
     agent.memory.write("对花生过敏", "health", now=int(NOW.timestamp()))
     agent.handle(Turn("在吗"))
     request = fake.chat_requests[0]
-    assert request["messages"][0] == {"role": "system", "content": chat.SYSTEM_PROMPT}
+    assert request["messages"][0] == {"role": "system", "content": chat.system_prompt()}
     assert [t["function"]["name"] for t in request["tools"]] == [
         "create_reminder", "update_reminder", "cancel_reminder", "add_calendar_event", "add_apple_reminder", "undo_apple_item",
-        "read_email", "draft_email_reply", "send_email_draft", "discard_email_draft", "remember",
+        "read_email", "draft_email_reply", "discard_email_draft", "remember",
             "change_setting", "note_correction", "settle_rule_proposal",
-            "note_about_self", "withdraw_impression", "make_pact", "settle_pact", "web_search", "recall", "update_memory", "forget_memory"]
+            "note_about_self", "withdraw_impression", "make_pact", "settle_pact", "web_search", "recall", "update_memory", "forget_memory", "run_python", "run_shell", "mcp_call"]
     assert fake.context() == "\n".join([
-        "[现在] 2026年9月22日 周二 10:00（Australia/Sydney）", "",
-        "[待办提醒]", "#1 开会｜今天 9月22日（周二）15:00｜提前半小时（14:30）提醒", "",
+        "[现在] 2026年9月22日 周二 10:00（上午）",
+        "[他在哪] Australia/Sydney（南半球，那里现在是春天）。上面的钟点就是他那里的时间。农历、节气说的是中国的时令，"
+        "和他那里的冷暖是反着的：可以提这是什么节气，不要照着它提醒他天冷天热、添衣减衣。", "",
+        "[待办提醒]", "#1 开会｜今天 9月22日（周二）15:00｜提前半小时（14:30）提醒（还有 5 小时）", "",
         "[日历]（未来 7 天）", "（还没接上他的日历，所以这里是空的；被问到日历上有什么就直说还没接上）", "",
+        "[发信能力] 当前没有配置可发信的邮箱，不要请用户再次确认发送。", "",
         "[你记得的事]", "#1（健康）对花生过敏", "",
         "[你对他的好感度] 50/100（刚熟悉）", "",
         "[最近对话]", "（这是第一句话）", "",
@@ -72,7 +77,7 @@ def test_shift_title_recurrence_and_lead(make_chat):
                     ("create_reminder", {"title": "看牙医", "time_text": "后天上午十点，提前一天"})], "都设好了",
                    [("update_reminder", {"id": 2, "shift_minutes": 90, "title": "看牙"})], "好")
     agent = make_chat(fake)
-    assert agent.handle(Turn("…")).text == ("都设好了\n⏰ 健身｜明天 9月23日（周三）19:00｜每周一、三、五"
+    assert agent.handle(Turn("每周一三五晚上7点提醒我健身，后天上午十点看牙医，提前一天")).text == ("都设好了\n⏰ 健身｜明天 9月23日（周三）19:00｜每周一、三、五"
                                             "\n⏰ 看牙医｜后天 9月24日（周四）10:00｜提前1天（9月23日 10:00）提醒")
     assert agent.handle(Turn("牙医推迟一个半小时")).text == "好\n⏰ 已改：看牙｜后天 9月24日（周四）11:30｜提前1天（9月23日 11:30）提醒"
 
@@ -109,7 +114,7 @@ def test_iso_dates_from_the_model_are_read_as_dates_not_dropped(make_chat):
 
 
 def test_unknown_ids_tools_and_bad_arguments_are_reported_to_the_model(make_chat):
-    from alf.llm import LLMReply, ToolCall
+    from alf.models.llm import LLMReply, ToolCall
 
     fake = FakeLLM([("update_reminder", {"id": 99, "time_text": "四点"}), ("cancel_reminder", {"id": 99}),
                     ("update_memory", {"id": 99, "text": "x"}), ("forget_memory", {"id": 99}),
@@ -123,7 +128,7 @@ def test_unknown_ids_tools_and_bad_arguments_are_reported_to_the_model(make_chat
 
     class BadJson(FakeLLM):
         def complete(self, messages, **kw):
-            if len(self.requests) == 0:
+            if not kw.get("json_mode") and len(self.requests) == 0:
                 self.requests.append({"messages": messages, "tools": kw.get("tools"), "json_mode": False})
                 call = ToolCall("c1", "cancel_reminder", None)
                 return LLMReply("", [call], {"role": "assistant", "content": None, "tool_calls": []}, {})
@@ -152,11 +157,11 @@ def test_model_outage_is_admitted_and_finished_work_is_still_reported(make_chat)
 
 def test_tool_loop_is_bounded_and_empty_replies_get_a_fallback(make_chat):
     looping = FakeLLM(*[[("cancel_reminder", {"id": 99})]] * chat.MAX_STEPS)
-    assert make_chat(looping).handle(Turn("…")).text == "我好像绕进去了，你再说一遍？"
+    assert make_chat(looping).handle(Turn("…")).text == "这轮先停在这里，还没确认整个请求都办完。"
     assert len(looping.chat_requests) == chat.MAX_STEPS
-    assert make_chat(FakeLLM("  ")).handle(Turn("…")).text == "嗯？我没太明白，再说一遍？"
-    silent = FakeLLM([("create_reminder", {"title": "喝水", "time_text": "半小时后"})], "")
-    assert make_chat(silent).handle(Turn("…")).text == "好了～\n⏰ 喝水｜今天 9月22日（周二）10:30"
+    assert make_chat(FakeLLM(*["  "] * chat.MAX_STEPS)).handle(Turn("…")).text == "这轮先停在这里，还没确认整个请求都办完。"
+    silent = FakeLLM([("create_reminder", {"title": "喝水", "time_text": "半小时后"})], *[""] * (chat.MAX_STEPS - 1))
+    assert make_chat(silent).handle(Turn("…")).text == "这轮先停在这里，还没确认整个请求都办完。\n⏰ 喝水｜今天 9月22日（周二）10:30"
 
 
 # --- 自动记忆：场景 4、5 ---------------------------------------------------------------
@@ -173,12 +178,14 @@ def test_facts_mentioned_in_passing_are_stored_after_the_reply_is_out(make_chat,
     assert [r["text"] for r in conn.execute("SELECT text FROM episodes WHERE role = 'alf' ORDER BY id")] == sent
     assert [(f.category, f.text) for f in agent.memory.current()] == [("other", "养了一只猫叫年糕"), ("location", "2026年10月搬到 Glebe")]
     extract = fake.extract_requests[0]["messages"]
-    assert extract[0]["content"] == chat.EXTRACT_PROMPT
+    assert extract[0]["content"] == prompts.text("memory_extract")
     assert extract[1]["content"].startswith("今天：2026年9月22日 周二\n")
     assert extract[1]["content"].endswith("要分析的消息：\n我下个月搬到 Glebe 了，带着我的猫年糕")
     calls = conn.execute("SELECT purpose, model, input_tokens, cached_tokens, ok FROM model_calls ORDER BY id").fetchall()
-    assert [tuple(c) for c in calls] == [("chat", "fake-model", 100, 60, 1), ("memory.extract", "fake-model", 100, 60, 1),
-                                         ("chat.afterthoughts", "scripted", 10, None, 1)]     # 每轮多一次快速判断：聊得有没有意思、是不是不满意……
+    assert [tuple(c) for c in calls] == [
+        ("chat", "fake-model", 100, 60, 1), ("memory.extract", "fake-model", 100, 60, 1),
+        ("chat.afterthoughts", "scripted", 10, None, 1),
+    ]
 
 
 def test_relative_days_reach_the_extractor_as_dates(make_chat):
@@ -285,13 +292,13 @@ def test_saying_noted_without_storing_anything_is_sent_back_and_then_really_done
 def test_a_claim_that_survives_the_check_is_corrected_by_the_program(make_chat):
     fake = FakeLLM("记下了", "嗯嗯，记下了", "提醒给你设好了", "提醒设好了，放心")
     agent = make_chat(fake)
-    assert agent.handle(Turn("绳索后拉20kg")).text == "嗯嗯，记下了\n⚠️ 核对：到这条回复为止，记忆没有任何改动。"
+    assert agent.handle(Turn("绳索后拉20kg")).text == "⚠️ 核对：到这条回复为止，记忆没有任何改动。"
     assert len(fake.chat_requests) == 2                      # 只打回一次，不会没完没了
-    assert agent.handle(Turn("明天叫我起床")).text == "提醒设好了，放心\n⚠️ 核对：到这条回复为止，提醒没有任何改动。"
+    assert agent.handle(Turn("明天叫我起床")).text == "⚠️ 核对：到这条回复为止，提醒没有任何改动。"
     assert agent.memory.current() == [] and agent.reminders.pending() == []
     # "改了""设好了""删了"哪一类都可能：一条回执都没有时，直说什么都没改
     vague = FakeLLM("改好了", "已经改好了")
-    assert make_chat(vague).handle(Turn("把那个改一下")).text == "已经改好了\n⚠️ 核对：到这条回复为止，我实际上什么都没有改动。"
+    assert make_chat(vague).handle(Turn("把那个改一下")).text == "⚠️ 核对：到这条回复为止，我实际上什么都没有改动。"
     assert "会让他以为事情已经办好了" in vague.chat_requests[1]["messages"][-1]["content"]
 
 
@@ -311,7 +318,7 @@ def test_mentioning_something_done_earlier_is_not_a_claim(make_chat):
     agent = make_chat(fake, backend=judge)
     assert agent.handle(Turn("我对花生过敏你知道吧")).text == "这个我之前就记下了呀"
     assert len(fake.chat_requests) == 1
-    state, questions = judge.calls[0]
+    state, questions = next(c for c in judge.calls if "claim" in c[1])
     assert state == {"user_latest_message": "我对花生过敏你知道吧", "assistant_reply": "这个我之前就记下了呀"}
     assert list(questions) == ["claim", "accepted"]
 
@@ -351,7 +358,7 @@ def test_forgetting_a_memory_the_user_did_not_point_at_is_refused(make_chat):
                                         "hint": "他如果是在纠正，用 update_memory 或 remember；确实要删别的，就先问清楚是哪一条"}
     assert reply.text == "改成 30kg 了\n📝 把原来记的「蝴蝶机夹胸用 25kg」改成了：蝴蝶机夹胸用 30kg"
     assert sorted(f.text for f in agent.memory.current()) == ["蝴蝶机夹胸用 30kg", "这学期在上 COMP5999"]
-    state, questions = judge.calls[0]
+    state, questions = next(c for c in judge.calls if "target" in c[1])
     assert (state["user_latest_message"], state["item"], list(questions)) == ("不对！是30kg！", "记忆：这学期在上 COMP5999", ["target"])
 
 
@@ -419,7 +426,7 @@ def test_a_lead_that_puts_the_alert_in_the_past_is_refused(make_chat):
 
 
 def test_guard_falls_back_to_shared_wording_when_the_judge_is_down(make_chat, conn):
-    from alf.decide import DecisionError
+    from alf.models.decide import DecisionError
 
     class Down:
         name = "down"
@@ -463,7 +470,8 @@ def test_history_shows_both_sides_and_marks_proactive_messages(make_chat, conn):
                  (int((NOW - timedelta(days=2)).timestamp()),))
     agent.handle(Turn("交了"))
     history = fake.context().split("[最近对话]\n")[1].split("\n\n")[0]
-    assert history == "用户：嗨\nAlf：哈喽\nAlf：[提醒] 交作业（10:00）"
+    # 隔了一阵之后的第一条前面标一次时间，最后标一行现在：早上的话和傍晚的话挨着，它得分得出来
+    assert history == "—— 今天 10:00（上午）——\n用户：嗨\nAlf：哈喽\nAlf：[提醒] 交作业（10:00）\n—— 现在 10:00（上午）——"
 
 
 def test_digest_numbering_is_shown_for_a_day(make_chat, conn):
@@ -492,7 +500,7 @@ def test_receipt_lines_written_by_the_model_are_replaced_by_the_real_one(make_ch
     fake = FakeLLM([("create_reminder", {"title": "看牙医", "time_text": "后天上午十点，提前一天"})],
                    "好，看牙医那条设好了，提前一天提醒你。\n\n⏰ 看牙医｜后天 9月24日（周四）10:00｜提前一天")
     reply = make_chat(fake).handle(Turn("后天上午十点去看牙医，提前一天提醒我"))
-    assert reply.text == "好，看牙医那条设好了，提前一天提醒你。\n⏰ 看牙医｜后天 9月24日（周四）10:00｜提前1天（9月23日 10:00）提醒"
+    assert reply.text == "好，看牙医那条设好了，提前一天提醒你\n⏰ 看牙医｜后天 9月24日（周四）10:00｜提前1天（9月23日 10:00）提醒"   # 句尾的句号由程序去掉
     assert chat.strip_fake_receipts("⚠️ 明天有雨，带伞\n❓ 这条是不是取代了原来的「x」？\n⚠️ 核对：到这条回复为止，记忆没有任何改动。") == "⚠️ 明天有雨，带伞"
     assert chat.strip_fake_receipts("📝 已忘掉：x\n  🗑 已取消：y") == ""
     assert chat.strip_fake_receipts("今天 ⏰ 这个表情不在行首，留着") == "今天 ⏰ 这个表情不在行首，留着"

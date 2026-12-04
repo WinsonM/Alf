@@ -1,5 +1,5 @@
-from alf.agent import Turn
-from alf.decide import DecisionError
+from alf.agent.offline import Turn
+from alf.models.decide import DecisionError
 
 from .conftest import Scripted, option_containing
 

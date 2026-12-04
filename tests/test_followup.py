@@ -3,10 +3,12 @@ from datetime import timedelta
 
 import pytest
 
-from alf import followup, jobs, timeline
-from alf.decide import Decider
-from alf.heartbeat import JobContext
-from alf.reminders import Reminders
+from alf.agenda import followup
+from alf.scheduler import jobs
+from alf.storage import timeline
+from alf.models.decide import Decider
+from alf.scheduler.heartbeat import JobContext
+from alf.agenda.reminders import Reminders
 
 from .conftest import NOW, TZ, Scripted
 

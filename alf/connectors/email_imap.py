@@ -18,7 +18,7 @@ from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 from email.utils import parseaddr, parsedate_to_datetime
 
-from ..config import EmailConfig
+from alf.config import EmailConfig
 from . import ConnectorError, Item
 
 FETCH_BYTES = 65536   # 每封只取开头 64KB：够拿到信头和正文开头，又不会把几十 MB 的附件拉下来

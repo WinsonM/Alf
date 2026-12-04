@@ -3,12 +3,13 @@ from datetime import timedelta
 
 import pytest
 
-from alf import jobs, timeline
+from alf.scheduler import jobs
+from alf.storage import timeline
 from alf.config import EmailConfig
 from alf.connectors import Item
-from alf.decide import Decider, DecisionError
-from alf.heartbeat import JobContext
-from alf.reminders import Reminders
+from alf.models.decide import Decider, DecisionError
+from alf.scheduler.heartbeat import JobContext
+from alf.agenda.reminders import Reminders
 
 from .conftest import NOW, TZ, Scripted
 
@@ -184,6 +185,7 @@ def test_digest_only_exists_when_a_generative_model_is_configured(cfg):
         ("calendar_alerts", "日程开始前提醒", "每 30 秒"), ("moments", "把当天的对话归纳成经历", "每天 21:20"),   # 比汇总早 10 分钟
         ("impressions", "从当天的话里形成印象", "每天 21:25"),                                                          # 夹在两者之间
         ("digest", "今日记忆汇总", "每天 21:30"),
+        ("compaction", "类人记忆衰减压缩", "每天 03:30"),
         ("index", "给记忆建检索索引", "每 2 分钟"),
         ("sources", "信息汇总（MCP）", "每 30 分钟"), ("proactive", "主动找你（活跃）", "每 15 分钟")]
 

@@ -5,7 +5,7 @@ import httpx2
 import pytest
 from typesafe_sdk import TypeSafeClient
 
-from alf.decide import Decider, DecisionError, JevBackend, route_questions
+from alf.models.decide import Decider, DecisionError, JevBackend, route_questions
 
 
 def client_returning(status, body, seen=None):

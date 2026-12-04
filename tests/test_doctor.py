@@ -1,9 +1,9 @@
 from dataclasses import replace
 
-from alf import doctor
+from alf.runtime import doctor
 from alf.config import IMessageConfig, LLMConfig
-from alf.imessage import ChannelError
-from alf.llm import LLMError, LLMReply
+from alf.channels.imessage import ChannelError
+from alf.models.llm import LLMError, LLMReply
 
 
 def test_nothing_configured_lists_what_to_do(cfg, capsys):

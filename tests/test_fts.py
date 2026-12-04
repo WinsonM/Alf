@@ -1,4 +1,4 @@
-from alf import fts
+from alf.storage import fts
 
 
 def test_chinese_is_indexed_as_bigrams():

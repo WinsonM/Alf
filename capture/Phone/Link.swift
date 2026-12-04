@@ -9,7 +9,7 @@ import Security
 final class Link {
     private(set) var host: String?
     private(set) var port = Wire.defaultPort
-    private(set) var pin: String?                // Mac 那张证书的 SHA-256；以后只认这一张
+    private(set) var pin: String?
     private(set) var paired = false
 
     private static let account = "alf-intake-token"
@@ -22,16 +22,21 @@ final class Link {
         paired = host != nil && pin != nil && token != nil
     }
 
-    var token: String? {
-        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrAccount as String: Self.account,
-                                    kSecReturnData as String: true, kSecMatchLimit as String: kSecMatchLimitOne]
+    var token: String? { Self.readToken() }
+
+    private static func readToken() -> String? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrAccount as String: account,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]
         var out: AnyObject?
         guard SecItemCopyMatching(query as CFDictionary, &out) == errSecSuccess, let data = out as? Data else { return nil }
         return String(data: data, encoding: .utf8)
     }
 
-    var base: URL? {
-        guard let host else { return nil }
+    private static func makeBaseURL(host: String, port: Int) -> URL? {
         var parts = URLComponents()
         parts.scheme = "https"
         parts.host = host
@@ -39,13 +44,15 @@ final class Link {
         return parts.url
     }
 
-    /// 记下这次配对。口令存不进钥匙串就不算配上（返回 false）：存在别处不如不存。
+    /// 记下这次配对。口令存不进钥匙串就不算配上（返回 false）。
     func save(host: String, port: Int, pin: String, token: String) -> Bool {
         forgetToken()
-        // 手机锁着的时候后台也要能传，所以是"解锁过一次之后可读"；不随备份迁到别的设备
-        let item: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrAccount as String: Self.account,
-                                   kSecValueData as String: Data(token.utf8),
-                                   kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]
+        let item: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrAccount as String: Self.account,
+            kSecValueData as String: Data(token.utf8),
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+        ]
         guard SecItemAdd(item as CFDictionary, nil) == errSecSuccess else { return false }
         defaults.set(host, forKey: "host")
         defaults.set(port, forKey: "port")
@@ -70,15 +77,25 @@ final class Link {
         SecItemDelete([kSecClass as String: kSecClassGenericPassword, kSecAttrAccount as String: Self.account] as CFDictionary)
     }
 
-    /// 给人核对用的短码，和 Mac 设置页上显示的是同一种算法：指纹的头八位，分成两组。
+    /// 从钥匙串和 UserDefaults 读取当前配对信息（可在后台回调线程安全调用）。
+    static func stored() -> (base: URL, token: String, pin: String)? {
+        let defaults = UserDefaults.standard
+        guard let host = defaults.string(forKey: "host"),
+              let pin = defaults.string(forKey: "pin"),
+              let token = readToken() else { return nil }
+        let port = defaults.integer(forKey: "port") > 0 ? defaults.integer(forKey: "port") : Wire.defaultPort
+        guard let base = makeBaseURL(host: host, port: port) else { return nil }
+        return (base, token, pin)
+    }
+
+    /// 给人核对用的短码（指纹头八位分两组）。
     static func checkCode(_ pin: String) -> String {
         let head = pin.prefix(8).uppercased()
         return "\(head.prefix(4))-\(head.suffix(4))"
     }
 }
 
-/// 只认一张证书的连接。Mac 的证书是它自己签的，系统默认不信；这里不看是谁签的，只看是不是配对时记下的那一张。
-/// expected 为空是配对的那一下：第一次见面，先记下看到的指纹（seen），由人核对短码。
+/// 只认配对时记下的那一张自签证书。
 final class PinnedSession: NSObject, URLSessionDelegate {
     private let expected: String?
     private(set) var seen: String?
@@ -92,16 +109,24 @@ final class PinnedSession: NSObject, URLSessionDelegate {
 
     init(expected: String?) { self.expected = expected }
 
-    func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge) async
-        -> (URLSession.AuthChallengeDisposition, URLCredential?) {
+    static func leafTrust(from challenge: URLAuthenticationChallenge) -> (SecTrust, String)? {
         guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
               let trust = challenge.protectionSpace.serverTrust,
-              let chain = SecTrustCopyCertificateChain(trust) as? [SecCertificate], let leaf = chain.first else {
+              let chain = SecTrustCopyCertificateChain(trust) as? [SecCertificate],
+              let leaf = chain.first else {
+            return nil
+        }
+        let fingerprint = SHA256.hash(data: SecCertificateCopyData(leaf) as Data).map { String(format: "%02x", $0) }.joined()
+        return (trust, fingerprint)
+    }
+
+    func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge) async
+        -> (URLSession.AuthChallengeDisposition, URLCredential?) {
+        guard let (trust, print) = Self.leafTrust(from: challenge) else {
             return (.cancelAuthenticationChallenge, nil)
         }
-        let print = SHA256.hash(data: SecCertificateCopyData(leaf) as Data).map { String(format: "%02x", $0) }.joined()
         seen = print
-        if let expected, expected != print { return (.cancelAuthenticationChallenge, nil) }      // 不是那张证书：有人冒充，或者 Mac 重装过
+        if let expected, expected != print { return (.cancelAuthenticationChallenge, nil) }
         return (.useCredential, URLCredential(trust: trust))
     }
 }

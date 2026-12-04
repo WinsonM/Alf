@@ -3,9 +3,10 @@ from dataclasses import replace
 import pytest
 from fastapi.testclient import TestClient
 
-from alf import asr, db
-from alf.decide import OfflineBackend, UnconfiguredBackend
-from alf.server import create_app
+from alf.media import asr
+from alf.storage import db
+from alf.models.decide import OfflineBackend, UnconfiguredBackend
+from alf.runtime.server import create_app
 
 
 class StubRecognizer:
@@ -107,8 +108,8 @@ def test_heartbeat_thread_delivers_a_due_reminder_to_the_timeline(cfg, monkeypat
     import time
     from datetime import datetime, timedelta
 
-    from alf import jobs
-    from alf.reminders import Reminders
+    from alf.scheduler import jobs
+    from alf.agenda.reminders import Reminders
 
     monkeypatch.setattr(jobs, "notify_desktop", lambda *a: None)
     fast = replace(cfg, heartbeat_tick=0.05, reminder_every=0.05)
@@ -154,10 +155,10 @@ def test_imessage_end_to_end_with_real_threads(cfg, tmp_path, monkeypatch):
     """假的「信息」数据库 + 记录型的发送器，其余全是真的：渠道线程、心跳线程、对话、数据库。"""
     from datetime import datetime, timedelta
 
-    from alf import jobs
+    from alf.scheduler import jobs
     from alf.config import IMessageConfig
-    from alf.imessage import ChatDB, IMessageChannel
-    from alf.reminders import Reminders
+    from alf.channels.imessage import ChatDB, IMessageChannel
+    from alf.agenda.reminders import Reminders
 
     from .conftest import FakeLLM, Scripted
     from .test_imessage import OWNER, Outbox, receive
@@ -179,19 +180,19 @@ def test_imessage_end_to_end_with_real_threads(cfg, tmp_path, monkeypatch):
                    imessage=IMessageConfig(owners=(OWNER,), db_path=chatdb, poll=0.02))
     fake = FakeLLM([("create_reminder", {"title": "喝水", "time_text": "明天上午十点"})], "好嘞，明天叫你")
     out = Outbox()
-    channel = IMessageChannel(live, None, sender=out, chatdb=ChatDB(chatdb))
+    channel = IMessageChannel(live, None, sender=out, chatdb=ChatDB(chatdb), pause=lambda seconds: None)
     app = create_app(live, Scripted(rel="unrelated"), llm_backend=fake, recognizer=StubRecognizer(), imessage=channel)
     with TestClient(app, base_url="http://127.0.0.1") as c:
         assert wait_until(lambda: channel.status["ok"] is True)            # 起点已定
         receive(chatdb, "明天上午十点提醒我喝水")
-        assert wait_until(lambda: len(out.sent) == 1)
-        handle, text = out.sent[0]
-        assert handle == OWNER and text.startswith("好嘞，明天叫你\n⏰ 喝水｜明天 ") and text.endswith("10:00")
+        assert wait_until(lambda: len(out.sent) == 2)                       # 它说的话一条，回执一条
+        (handle, said), (_, receipt) = out.sent
+        assert handle == OWNER and said == "好嘞，明天叫你" and receipt.startswith("⏰ 喝水｜明天 ") and receipt.endswith("10:00")
 
         # 一条已经到点的提醒：心跳认领 → 写进时间线 → 渠道线程推到 iMessage
         Reminders(db.connect(live.db_path), live.tz).add("交作业", datetime.now(live.tz) - timedelta(seconds=3), now=0)
-        assert wait_until(lambda: len(out.sent) == 2)
-        assert out.sent[1][1].startswith("⏰ 提醒：交作业（")
+        assert wait_until(lambda: len(out.sent) == 3)
+        assert out.sent[2][1].startswith("⏰ 提醒：交作业（")
 
         status = c.get("/api/status").json()
         imsg = status["channels"][0]
@@ -308,7 +309,8 @@ def test_memory_can_be_listed_edited_and_forgotten(client, cfg):
         "score": 50, "max": 100, "start": 50, "tier": "刚熟悉", "recent": [],
         "mood": {"state": "even", "label": "平常", "warm": 0.0, "tension": 0.0, "reason": None}},
         "lessons": {"rules": [], "examples": [], "settings": [], "proposals": [],
-                    "scopes": {"all": "哪里都管", "chat": "聊天时", "mail": "说邮件时", "proactive": "主动找你时"}}}
+                    "scopes": {"all": "哪里都管", "chat": "聊天时", "mail": "说邮件时", "proactive": "主动找你时",
+                               "briefing": "写早报时", "mail_report": "写每日邮件汇总时"}}}
     assert client.patch("/api/memory/999", json={"text": "x"}).status_code == 404
     assert client.delete("/api/memory/999").status_code == 404
     assert client.patch(f"/api/memory/{fact['id']}", json={"text": ""}).status_code == 422
@@ -316,7 +318,7 @@ def test_memory_can_be_listed_edited_and_forgotten(client, cfg):
 
 def test_setup_helpers_test_message_settings_and_doctor(cfg, tmp_path):
     from alf.config import IMessageConfig
-    from alf.imessage import ChatDB, IMessageChannel
+    from alf.channels.imessage import ChatDB, IMessageChannel
 
     from .test_imessage import OWNER, Outbox
 
@@ -342,7 +344,7 @@ def test_entrance_animation_never_hides_content():
     """实际遇到过：窗口被挡住时 WebKit 暂停动画，从"透明"开始的入场动画让消息和设置卡片一直看不见。"""
     import re
 
-    from alf.server import INDEX
+    from alf.runtime.server import INDEX
 
     css = INDEX.read_text(encoding="utf-8")
     for name, body in re.findall(r"@keyframes (\w+) \{(.*?\})\s*\}", css, flags=re.S):
@@ -356,8 +358,8 @@ def test_entrance_animation_never_hides_content():
 def test_proactive_endpoint_reports_level_sources_and_recent_decisions(client, cfg):
     import json
 
-    from alf import proactive
-    from alf.heartbeat import JobState, save_state
+    from alf.scheduler import proactive
+    from alf.scheduler.heartbeat import JobState, save_state
 
     conn = db.connect(cfg.db_path)
     save_state(conn, JobState("sources", cursor=json.dumps({"at": 123, "sources": {
@@ -396,9 +398,10 @@ def test_calendar_permission_is_only_requested_when_the_user_asks(cfg):
 
 
 def test_what_alf_learned_is_listed_on_the_memory_page_and_each_item_can_be_taken_back(client, cfg):
-    from alf import lessons, prefs
-    from alf.decide import Decider
-    from alf.memory import FEEDBACK, Memory
+    from alf.memory import lessons
+    from alf import prefs
+    from alf.models.decide import Decider
+    from alf.memory.store import FEEDBACK, Memory
 
     conn = db.connect(cfg.db_path)
     rule = Memory(conn, Decider(OfflineBackend(), conn), 0.6).write("邮件汇报再短点", FEEDBACK, now=1_700_000_000, quote="邮件汇报再短点").fact

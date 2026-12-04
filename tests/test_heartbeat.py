@@ -1,10 +1,10 @@
 import time as clock
 from datetime import datetime, time, timedelta
 
-from alf import timeline
+from alf.storage import timeline
 from alf.connectors import ConnectorError
-from alf.decide import Decider, OfflineBackend
-from alf.heartbeat import Heartbeat, Job, is_due, job_status, load_state, next_run
+from alf.models.decide import Decider, OfflineBackend
+from alf.scheduler.heartbeat import Heartbeat, Job, is_due, job_status, load_state, next_run
 
 from .conftest import NOW, TZ
 

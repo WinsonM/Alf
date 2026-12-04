@@ -7,7 +7,7 @@ from datetime import time
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[1]
 
 
 def env_file() -> Path:
@@ -15,26 +15,28 @@ def env_file() -> Path:
     return Path(os.getenv("ALF_ENV_FILE") or ROOT / ".env").expanduser()
 
 
-def load_dotenv(path: Path | None = None) -> None:
-    """极简 .env 读取（KEY=VALUE）。环境里已有的变量优先；空值当作没写。"""
+def read_dotenv(path: Path | None = None) -> dict[str, str]:
+    """解析 .env 键值，不改动当前进程的 os.environ。"""
     path = path or env_file()
-    if not path.exists():
-        return
-    for line in path.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, _, value = line.partition("=")
-        value = value.strip().strip('"').strip("'")
+    values: dict[str, str] = {}
+    if path.exists():
+        for line in path.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                key, _, value = line.partition("=")
+                values[key.strip()] = value.strip().strip('"').strip("'")
+    return values
+
+
+def load_dotenv(path: Path | None = None) -> None:
+    """读取 .env 写入 os.environ：环境里已有的变量优先，空值当作没写。"""
+    for key, value in read_dotenv(path).items():
         if value:
-            os.environ.setdefault(key.strip(), value)
+            os.environ.setdefault(key, value)
 
 
 def update_dotenv(path: Path, changes: dict[str, str]) -> None:
-    """把几项配置写进 .env：已有的行原地改，没有的追加在末尾，注释和其他行不动。
-
-    写完把文件权限收紧到只有本人可读写——里面有 API key。
-    """
+    """把几项配置写进 .env：已有的行原地改，没有的追加在末尾，注释和其他行不动。写完收紧权限至 0600。"""
     lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
     pending = dict(changes)
     for i, line in enumerate(lines):
@@ -50,22 +52,21 @@ def update_dotenv(path: Path, changes: dict[str, str]) -> None:
 class EmailConfig:
     host: str
     user: str
-    password: str = field(repr=False)   # 不进 repr，免得被日志或报错信息带出去
+    password: str = field(repr=False)
     port: int = 993
     ssl: bool = True
     mailbox: str = "INBOX"
-    every: float = 300                  # 多久查一次新邮件（秒）
-    triage: bool = True                 # False = 不把邮件发给 Jev，新邮件一律通知
-    notify_threshold: float = 0.6       # "需要你处理"的概率达到多少才通知
-    max_per_run: int = 30               # 一次最多处理几封，防止积压时一口气打几百次 Jev
-    name: str = "email"                 # 任务名，也记在每封信上（回信从收到它的邮箱发出）。多个邮箱时是 email.gmail 这种
+    every: float = 300
+    triage: bool = True
+    notify_threshold: float = 0.6
+    max_per_run: int = 30
+    name: str = "email"
     label: str = "邮箱"
-    smtp_host: str = ""                 # 发信服务器；空 = 这个邮箱只收不发
+    smtp_host: str = ""
     smtp_port: int = 465
-    smtp_ssl: bool = True               # 465 端口一上来就加密；False 时先连再升级加密（587）
+    smtp_ssl: bool = True
 
 
-# 三家常用邮箱的服务器地址。用户只需要填邮箱地址和"授权码 / 应用专用密码"。
 MAIL_PROVIDERS = {
     "gmail": ("Gmail", "imap.gmail.com", "smtp.gmail.com"),
     "163": ("163 邮箱", "imap.163.com", "smtp.163.com"),
@@ -79,14 +80,24 @@ class LLMConfig:
     base_url: str = "https://api.deepseek.com"
     model: str = "deepseek-flash"
     timeout: float = 40.0
+    provider: str = "deepseek"
+    extra_headers: tuple[tuple[str, str], ...] = field(default=(), repr=False)
 
 
 @dataclass(frozen=True)
 class IMessageConfig:
-    owners: tuple[str, ...]             # 只处理这些地址发来的消息；第一个也是 Alf 发消息的目标
+    owners: tuple[str, ...]
     db_path: Path = Path.home() / "Library" / "Messages" / "chat.db"
-    poll: float = 1.5                   # 多久看一次有没有新消息（秒）
-    attachments_root: Path = Path.home() / "Library" / "Messages" / "Attachments"   # 只读这个目录里的附件
+    poll: float = 1.5
+    attachments_root: Path = Path.home() / "Library" / "Messages" / "Attachments"
+
+
+@dataclass(frozen=True)
+class TelegramConfig:
+    bot_token: str = field(repr=False)
+    allowed_chat_ids: tuple[str, ...]
+    poll: float = 2.0
+    api_base: str = "https://api.telegram.org"
 
 
 @dataclass(frozen=True)
@@ -94,31 +105,34 @@ class Settings:
     tz: ZoneInfo
     db_path: Path
     attachment_dir: Path
-    decision_threshold: float   # Jev 置信度低于它，Alf 反问而不是执行
-    fact_side_threshold: float  # 设提醒时顺带记下事实所需的 P(含长期事实)
-    default_hour: int           # "明天提醒我…" 没说几点时用它
+    decision_threshold: float
+    fact_side_threshold: float
+    default_hour: int
     asr_model: str
-    asr_language: str | None    # None = 自动检测，中英混说时更准
-    asr_low_confidence: float   # 低于它，语音来的事实标为"未确认"
+    asr_language: str | None
+    asr_low_confidence: float
     web_port: int = 8765
-    heartbeat_tick: float = 5.0     # 心跳多久醒一次（秒）；空转只查本地库，不调模型
-    reminder_every: float = 10.0    # 多久检查一次到期提醒，也就是提醒最多晚这么久
-    briefing_at: time | None = None  # 每天几点播报当天安排；None = 不播报
-    email: EmailConfig | None = None       # 手填服务器地址的那一个邮箱（ALF_EMAIL_HOST…）
-    emails: tuple[EmailConfig, ...] = ()   # Gmail / 163 / QQ：只填地址和授权码的
-    llm: LLMConfig | None = None           # 生成式模型（DeepSeek）；None = 退回只用 Jev 的模板模式
+    heartbeat_tick: float = 5.0
+    reminder_every: float = 10.0
+    briefing_at: time | None = None
+    email: EmailConfig | None = None
+    emails: tuple[EmailConfig, ...] = ()
+    llm: LLMConfig | None = None
     imessage: IMessageConfig | None = None
-    digest_at: time | None = None          # 每晚几点发"今天记了这些"；None = 不发
+    telegram: TelegramConfig | None = None
+    digest_at: time | None = None
 
     @property
     def mailboxes(self) -> tuple[EmailConfig, ...]:
-        """所有接入的邮箱。"""
         return (*self.emails, *((self.email,) if self.email else ()))
 
     @property
     def push_channel(self) -> str | None:
-        """Alf 主动发的消息（提醒、播报……）要送去的渠道。"""
-        return "imessage" if self.imessage else None
+        if self.imessage:
+            return "imessage"
+        if self.telegram:
+            return "telegram"
+        return None
 
 
 def _hhmm(value: str) -> time | None:
@@ -160,14 +174,13 @@ def _emails() -> tuple[EmailConfig, ...]:
     for key, (label, imap_host, smtp_host) in MAIL_PROVIDERS.items():
         user, password = os.getenv(f"ALF_{key.upper()}_USER", "").strip(), os.getenv(f"ALF_{key.upper()}_PASSWORD", "")
         if user and password:
-            # Gmail 的应用专用密码显示成四组、中间带空格，粘贴过来时去掉。
             out.append(EmailConfig(host=imap_host, user=user, password=password.replace(" ", "") if key == "gmail" else password.strip(),
                                    name=f"email.{key}", label=label, smtp_host=smtp_host, **_mail_common()))
     return tuple(out)
 
 
 def normalize_handle(handle: str) -> str:
-    """iMessage 地址的统一写法：邮箱小写；电话去掉空格、横线和括号（数据库里是 +61412345678 这种）。"""
+    """iMessage 地址的统一写法：邮箱小写；电话去掉空格、横线和括号。"""
     handle = handle.strip()
     if "@" in handle:
         return handle.lower()
@@ -175,12 +188,34 @@ def normalize_handle(handle: str) -> str:
 
 
 def _llm() -> LLMConfig | None:
-    key = os.getenv("DEEPSEEK_API_KEY")
+    provider = (os.getenv("ALF_LLM_PROVIDER") or ("anthropic" if os.getenv("ANTHROPIC_API_KEY") and not os.getenv("DEEPSEEK_API_KEY") else "deepseek")).strip().lower()
+    if provider == "ollama":
+        return LLMConfig(
+            api_key=os.getenv("ALF_LLM_API_KEY", ""),
+            base_url=os.getenv("ALF_LLM_BASE_URL", "http://127.0.0.1:11434/v1").rstrip("/"),
+            model=os.getenv("ALF_LLM_MODEL", "qwen2.5:14b"),
+            provider="ollama",
+        )
+    if provider == "anthropic":
+        key = os.getenv("ALF_LLM_API_KEY") or os.getenv("ANTHROPIC_API_KEY")
+        if not key:
+            return None
+        return LLMConfig(
+            api_key=key,
+            base_url=os.getenv("ALF_LLM_BASE_URL") or os.getenv("ANTHROPIC_BASE_URL", "https://api.anthropic.com"),
+            model=os.getenv("ALF_LLM_MODEL", "claude-sonnet-4-20250514"),
+            provider="anthropic",
+        )
+    key = os.getenv("ALF_LLM_API_KEY") or os.getenv("DEEPSEEK_API_KEY")
     if not key:
         return None
-    return LLMConfig(api_key=key,
-                     base_url=os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com").rstrip("/"),
-                     model=os.getenv("DEEPSEEK_MODEL", "deepseek-flash"))
+    default_url = "https://api.deepseek.com" if provider == "deepseek" else "https://api.openai.com/v1"
+    return LLMConfig(
+        api_key=key,
+        base_url=(os.getenv("ALF_LLM_BASE_URL") or os.getenv("DEEPSEEK_BASE_URL") or default_url).rstrip("/"),
+        model=os.getenv("ALF_LLM_MODEL") or os.getenv("DEEPSEEK_MODEL", "deepseek-flash"),
+        provider=provider,
+    )
 
 
 def _imessage() -> IMessageConfig | None:
@@ -189,6 +224,14 @@ def _imessage() -> IMessageConfig | None:
         return None
     db_path = os.getenv("ALF_IMESSAGE_DB")
     return IMessageConfig(owners=owners, **({"db_path": Path(db_path).expanduser()} if db_path else {}))
+
+
+def _telegram() -> TelegramConfig | None:
+    token = os.getenv("ALF_TELEGRAM_BOT_TOKEN", "").strip()
+    chats = tuple(c.strip() for c in os.getenv("ALF_TELEGRAM_ALLOWED_CHATS", "").split(",") if c.strip())
+    if not (token and chats):
+        return None
+    return TelegramConfig(bot_token=token, allowed_chat_ids=chats)
 
 
 def settings() -> Settings:
@@ -211,5 +254,6 @@ def settings() -> Settings:
         emails=_emails(),
         llm=_llm(),
         imessage=_imessage(),
+        telegram=_telegram(),
         digest_at=_hhmm(os.getenv("ALF_DIGEST_AT", "21:30")),
     )

@@ -61,6 +61,13 @@ final class Recorder {
 
     deinit { observers.forEach(NotificationCenter.default.removeObserver) }
 
+    /// 正在写、还没封口的那一段。数"等着传的"时不算它。
+    var currentFile: URL? {
+        lock.lock()
+        defer { lock.unlock() }
+        return fileURL
+    }
+
     func toggle() {
         if phase == .recording || phase == .interrupted { stop() } else { start() }
     }

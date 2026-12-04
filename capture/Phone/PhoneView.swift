@@ -73,8 +73,8 @@ struct PhoneView: View {
                 Text(problem).font(.footnote).foregroundStyle(.orange)
             }
             HStack(spacing: 10) {
-                Pill("现在传") { uploader.kick() }
-                    .disabled(uploader.busy || uploader.pending == 0)
+                Pill("现在传") { uploader.retryNow() }
+                    .disabled(uploader.pending == 0)
                 Pill("解除配对") { confirmUnpair = true }
             }
         }

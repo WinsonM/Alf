@@ -2,9 +2,10 @@
 import pytest
 from fastapi.testclient import TestClient
 
-from alf import db, intake, voice
-from alf.decide import OfflineBackend
-from alf.server import create_app
+from alf.storage import db
+from alf.media import intake, voice
+from alf.models.decide import OfflineBackend
+from alf.runtime.server import create_app
 
 from .conftest import NOW
 

@@ -10,16 +10,20 @@ from datetime import timedelta
 
 import pytest
 
-from alf import db, followup, jobs, lessons, prefs, proactive, timeline
-from alf.agent import Quoted, Turn
-from alf.chat import ChatAgent
+from alf.storage import db, timeline
+from alf.agenda import followup
+from alf.scheduler import jobs, proactive
+from alf.memory import lessons
+from alf import prefs
+from alf.agent.offline import Quoted, Turn
+from alf.agent.chat import ChatAgent
 from alf.config import IMessageConfig
 from alf.connectors import Item
-from alf.decide import Decider, DecisionError, inbox_questions
-from alf.heartbeat import JobContext
-from alf.imessage import ChatDB, IMessageChannel
-from alf.llm import LLM
-from alf.memory import FEEDBACK, Memory
+from alf.models.decide import Decider, DecisionError, inbox_questions
+from alf.scheduler.heartbeat import JobContext
+from alf.channels.imessage import ChatDB, IMessageChannel
+from alf.models.llm import LLM
+from alf.memory.store import FEEDBACK, Memory
 
 from .conftest import NOW, FakeLLM, Scripted
 
@@ -180,7 +184,9 @@ def test_every_place_that_writes_words_reads_the_requests_in_its_scope(conn, cfg
 def test_without_any_request_the_prompts_are_word_for_word_what_they_were(conn, cfg):
     fake = FakeLLM(facts=[{"say": "x", "gist": "x", "ask": "", "deadline": ""}])
     jobs.digest_email(ctx_for(conn, cfg, fake), Item("<1@x>", "a <a@x>", "t", "正文", TS, body="正文"))
-    assert fake.requests[0]["messages"][0]["content"] == jobs.EMAIL_PROMPT
+    from alf import prompts
+
+    assert fake.requests[0]["messages"][0]["content"] == prompts.text("email_digest")
     assert lessons.block(conn, "mail") == ""
 
 
@@ -192,13 +198,13 @@ def test_a_reply_that_breaks_a_request_is_sent_back_once_before_he_sees_it(make_
     fake = FakeLLM("哈哈哈 😂😂 这也太惨了", "哈哈，这也太惨了")
     reply = make_chat(fake, backend).handle(Turn("今天考试把名字写错了"))
     assert reply.text == "哈哈，这也太惨了"                              # 他看到的是重写之后的
-    retry = fake.chat_requests[1]["messages"][-1]["content"]
-    assert retry.startswith("[系统检查]") and "不合他以前提过的要求：「少发表情」。" in retry
+    retry = fake.chat_requests[-1]["messages"][-1]["content"]                # 出口处打回：重说一次
+    assert retry.startswith("[系统检查]") and "不合他以前提过的要求：「少发表情」" in retry
     checks = [q for _, q in backend.calls if any(k.startswith("rule_") for k in q)]
     assert len(checks) == 1 and len(checks[0]) == 1                     # 只核对一次；专管邮件的那条不拿来卡聊天的回复
     # 打回一次之后还是这样：照发，不卡着他
     fake = FakeLLM("😂😂", "😂😂😂")
-    assert make_chat(fake, backend).handle(Turn("哈哈")).text == "😂😂😂" and len(fake.chat_requests) == 2
+    assert make_chat(fake, backend).handle(Turn("哈哈")).text == "😂😂😂" and len(fake.chat_requests) == 2     # 说、重说一次，到此为止
 
 
 def test_no_requests_means_no_extra_check(make_chat):
@@ -210,29 +216,29 @@ def test_no_requests_means_no_extra_check(make_chat):
 # --- 答应了"以后照你说的来"，就得落下来 ------------------------------------------------
 
 def test_agreeing_to_do_things_differently_without_writing_it_down_is_sent_back(make_chat, conn, cfg):
-    # 一句话里提了两件：改性格（人设）、说话短一点（要求）。第一份草稿只是口头答应，一个工具都没调。
-    new = "嘴更损一点，但他认真的时候不闹。"
-    fake = FakeLLM("行，以后损着来，话也省着说",
-                   [("change_setting", {"setting": "persona.traits", "value": new, "quote": "性格再损一点"}),
+    # 一句话里提了两件：别发表情（有现成设置）、说话短一点（要求）。第一份草稿只是口头答应，一个工具都没调。
+    fake = FakeLLM("行，以后不发表情，话也省着说",
+                   [("change_setting", {"setting": "style.emoji", "value": "off", "quote": "别发表情了"}),
                     ("remember", {"text": "说话再短一点", "category": "feedback", "scope": "all", "quote": "说话也再短一点"})],
-                   "行，以后损着来，话也省着说")
+                   "行，以后不发表情，话也省着说")
     backend = judge(change=0.9, claim=0.1)
-    reply = make_chat(fake, backend).handle(Turn("你性格再损一点，说话也再短一点"))
+    reply = make_chat(fake, backend).handle(Turn("别发表情了，说话也再短一点"))
     retry = fake.chat_requests[1]["messages"][-1]["content"]
     assert retry.startswith("[系统检查]") and "草稿会让他以为他提的要求你已经收下、以后都会照做" in retry
     assert "change_setting" in retry and "category=feedback" in retry and "一件一件办" in retry   # 打回时说明落在哪、提了几件办几件
     # 两件都落下来了，各有各的回执；他看到的是重写之后的那条
-    assert reply.text == f"行，以后损着来，话也省着说\n🎭 人设改了——性格：{new}\n📝 记成了你对我的要求：说话再短一点（不是这个意思就跟我说）"
-    assert prefs.load(conn, cfg)["persona.traits"] == new and [f.text for f in lessons.rules(conn)] == ["说话再短一点"]
+    assert "换名字、换身份、换一种人设" in retry and "聊天里改不了" in retry                     # 人设不在能落的地方里
+    assert reply.text == "行，以后不发表情，话也省着说\n⚙️ 设置改了——表情符号：开 → 关\n📝 记成了你对我的要求：说话再短一点（不是这个意思就跟我说）"
+    assert prefs.load(conn, cfg)["style.emoji"] is False and [f.text for f in lessons.rules(conn)] == ["说话再短一点"]
     asked = next(state for state, q in backend.calls if "change" in q)
-    assert asked == {"user_latest_message": "你性格再损一点，说话也再短一点", "assistant_reply": "行，以后损着来，话也省着说"}
+    assert asked == {"user_latest_message": "别发表情了，说话也再短一点", "assistant_reply": "行，以后不发表情，话也省着说"}
 
 
 def test_a_promise_that_is_still_only_words_gets_a_note_from_the_program(make_chat, conn, cfg):
     backend = judge(change=0.9, claim=0.1)
     lazy = FakeLLM("好，以后短着说", "好，以后短着说")
     assert make_chat(lazy, backend).handle(Turn("说话再短一点")).text == \
-        "好，以后短着说\n⚠️ 核对：到这条回复为止，设置和人设都没有改，也没有记下新的要求，上面只是口头答应。"
+        "⚠️ 核对：到这条回复为止，设置没有改，也没有记下新的要求，这项要求还未生效。"
     assert len(lazy.chat_requests) == 2 and lessons.rules(conn) == []                 # 只打回一次
     # 回复里一个"以后"都没有，但他这句话本身是在提要求：照样核对。判断看的是回复：答应了才算，反问不算
     agreeing = lambda q, state: 0.95 if "不客气" in state["assistant_reply"] else 0.03   # noqa: E731
@@ -297,7 +303,7 @@ def test_without_the_judge_a_bare_word_like_later_is_not_enough_to_send_a_draft_
     ("在吗", "在呢", False),
 ])
 def test_which_turns_are_worth_asking_the_judge_about(said, reply, hit):
-    from alf.chat import ABOUT_MANNER, HENCEFORTH
+    from alf.agent.verify import ABOUT_MANNER, HENCEFORTH
     assert bool(HENCEFORTH.search(reply) or HENCEFORTH.search(said) or ABOUT_MANNER.search(said)) is hit
 
 
@@ -585,7 +591,7 @@ def rig(cfg, chatdb):
     fake, out, clock = FakeLLM(), Outbox(), [NOW.timestamp()]
     conn = db.connect(cfg.db_path)
     agent = ChatAgent(conn, LLM(fake, conn), Decider(judge(claim=0.05), conn), cfg, clock=lambda: NOW)
-    channel = IMessageChannel(cfg, agent.handle, sender=out, clock=lambda: clock[0])
+    channel = IMessageChannel(cfg, agent.handle, sender=out, clock=lambda: clock[0], pause=lambda seconds: None)
     channel.step()                                        # 第一轮只定起点
     return type("Rig", (), {"fake": fake, "out": out, "clock": clock, "conn": conn, "channel": channel, "chatdb": chatdb})
 
@@ -618,7 +624,7 @@ def test_an_inline_reply_tells_alf_which_message_it_answers(rig):
     context = rig.fake.context(0)
     # 他回的不是紧挨着的上一条（那是条新闻），而是更早的那条邮件通知
     assert "（这句是引用回复：他长按你发的这一条消息回的——[新邮件] 「📧 CommBank 说 11 月对账单出了。（Gmail）」——这条说的是邮件 #1）" in context
-    assert rig.out.sent[-1][1] == "好，放到汇总里\n📝 记下了：像「CommBank｜Your November statement is ready」这类信，以后留到每天的汇总。"
+    assert [text for _, text in rig.out.sent[-2:]] == ["好，放到汇总里", "📝 记下了：像「CommBank｜Your November statement is ready」这类信，以后留到每天的汇总。"]
     turn = rig.conn.execute("SELECT reply_to, quoted FROM episodes WHERE role = 'user'").fetchone()
     assert tuple(turn) == (told, "📧 CommBank 说 11 月对账单出了。（Gmail）")
     # 之后的对话里也看得出那句是引用回复
@@ -656,3 +662,32 @@ def test_message_databases_without_the_reply_column_still_work(cfg, chatdb):
     c.close()
     [m], _ = ChatDB(chatdb).new_messages(0, (OWNER,))
     assert (m.text, m.quoted) == ("你好", None)
+
+
+def test_background_prompt_override_and_scoped_reporting_rules(conn, cfg, tmp_path, monkeypatch):
+    from alf import prompts
+
+    monkeypatch.setattr(prompts, "own_dir", lambda: tmp_path)
+    override = tmp_path / "email_digest.md"
+    override.write_text("<!-- 作者注释 -->\n邮件提要一", encoding="utf-8")
+    rule(conn, "每日汇总只列需要我处理的邮件", "mail_report")
+    rule(conn, "早报不要讲节气", "briefing")
+
+    msg = Item("<1@x>", "a <a@x>", "t", "正文", TS, body="正文")
+    fake = FakeLLM(facts=[{}, {}])
+    ctx = ctx_for(conn, cfg, fake)
+    jobs.digest_email(ctx, msg)
+    assert fake.requests[0]["messages"][0]["content"] == "邮件提要一"
+    override.write_text("邮件提要修改版", encoding="utf-8")
+    jobs.digest_email(ctx, msg)
+    assert fake.requests[1]["messages"][0]["content"] == "邮件提要修改版"
+
+    report = FakeLLM("要处理的邮件")
+    assert jobs.reword(ctx_for(conn, cfg, report), "今天共有三封邮件", "mail_report") == "要处理的邮件"
+    assert "每日汇总只列需要我处理的邮件" in report.requests[0]["messages"][1]["content"]
+    assert "早报不要讲节气" not in report.requests[0]["messages"][1]["content"]
+
+    briefing = FakeLLM(facts=[{"note": "今天没有额外安排"}])
+    jobs.briefing_job(ctx_for(conn, cfg, briefing))
+    system = briefing.requests[0]["messages"][0]["content"]
+    assert "早报不要讲节气" in system and "每日汇总只列" not in system

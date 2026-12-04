@@ -3,14 +3,16 @@ from datetime import date, timedelta
 
 import pytest
 
-from alf import jobs, proactive, sources, timeline
-from alf.decide import Decider
-from alf.heartbeat import JobContext, JobState, save_state
-from alf.llm import LLM, LLMError
-from alf.mcp_servers import calendar as calendar_server
-from alf.mcp_servers import days, news
-from alf.proactive import LEVELS, Habits, blocked, in_quiet_hours
-from alf.reminders import Reminders
+from alf.scheduler import jobs, proactive
+from alf.mcp import client as sources
+from alf.storage import timeline
+from alf.models.decide import Decider
+from alf.scheduler.heartbeat import JobContext, JobState, save_state
+from alf.models.llm import LLM, LLMError
+from alf.mcp.servers import calendar as calendar_server
+from alf.mcp.servers import days, news
+from alf.scheduler.proactive import LEVELS, Habits, blocked, in_quiet_hours
+from alf.agenda.reminders import Reminders
 
 from .conftest import NOW, TZ, FakeLLM, Scripted
 
@@ -122,7 +124,7 @@ def test_jev_sees_the_message_and_the_users_habits(conn, cfg):
 
 
 def test_without_jev_the_models_own_decision_stands_and_jev_outages_do_not_mute_alf(conn, cfg):
-    from alf.decide import DecisionError
+    from alf.models.decide import DecisionError
 
     reply = {"send": True, "kind": "care", "message": "在忙吗", "why": "关心一下"}
     assert proactive.proactive_job(ctx_for(conn, cfg, FakeLLM(facts=[reply]), backend=Scripted())) == "主动说了一句（关心）"
@@ -235,8 +237,10 @@ def test_rss_and_atom_titles_are_parsed_and_a_dead_feed_does_not_break_the_rest(
 
 
 def test_calendar_reader_reports_each_failure_in_plain_words(tmp_path):
+    from alf.agenda import apple
+
     helper = tmp_path / "elsewhere" / "AlfCalendar.app"
-    assert "还没编译" in calendar_server.read_events(2, helper)["error"]
+    assert "还没编译" in apple.read_events(2, helper=helper)["error"]
     helper.mkdir(parents=True)
 
     asked = []
@@ -245,19 +249,19 @@ def test_calendar_reader_reports_each_failure_in_plain_words(tmp_path):
         return lambda app, out, command, *args: (asked.append("ask" in args), out.write_text(text))
 
     good = '{"events": [{"title": "组会", "start": "2026-09-22T15:00:00+10:00", "end": "2026-09-22T16:00:00+10:00", "all_day": false, "calendar": "工作", "location": ""}]}'
-    assert calendar_server.read_events(2, helper, run=writes(good))["events"][0]["title"] == "组会"
-    assert "隐私与安全性 → 日历" in calendar_server.read_events(2, helper, run=writes('{"error": "denied"}'))["error"]
-    assert calendar_server.read_events(2, helper, run=lambda *a: None) == {"error": "读日历失败：小 App 没有给出结果"}
+    assert apple.read_events(2, helper=helper, run=writes(good))["events"][0]["title"] == "组会"
+    assert "隐私与安全性 → 日历" in apple.read_events(2, helper=helper, run=writes('{"error": "denied"}'))["error"]
+    assert apple.read_events(2, helper=helper, run=lambda *a: None) == {"error": "读日历失败：小 App 没有给出结果"}
     # 后台读取时不申请授权（不弹窗），只有明确要求时才申请
-    assert calendar_server.read_events(2, helper, run=writes('{"error": "not_determined"}'))["error"] == calendar_server.NEEDS_PERMISSION
-    calendar_server.read_events(2, helper, run=writes(good), ask=True)
+    assert apple.read_events(2, helper=helper, run=writes('{"error": "not_determined"}'))["error"] == apple.NEEDS_PERMISSION["event"]
+    apple.read_events(2, helper=helper, run=writes(good), ask=True)
     assert asked == [False, False, False, True]
 
     def hangs(app, out, command, *args):
         import subprocess
         raise subprocess.TimeoutExpired("open", 100)
 
-    assert "看看有没有弹窗" in calendar_server.read_events(2, helper, run=hangs)["error"]
+    assert "看看有没有弹窗" in apple.read_events(2, helper=helper, run=hangs)["error"]
 
 
 def test_only_read_only_tools_without_required_arguments_are_called_automatically():
@@ -320,3 +324,18 @@ def test_proactive_settings_are_validated(conn, cfg):
                          ({"mcp.servers": [{"name": "days", "command": "x"}]}, "是自带服务器的名字"), ({"mcp.servers": [{"name": "w"}]}, "每一项都要有 name 和 command")]:
         with pytest.raises(ValueError, match=message):
             prefs.save(conn, cfg, bad)
+
+
+def test_unchanged_situation_skips_model_until_recheck(conn, cfg):
+    first = ctx_for(conn, cfg, FakeLLM(facts=[{"send": False, "why": "没什么新鲜事"}]))
+    proactive.proactive_job(first)
+    fake = FakeLLM(facts=[{"send": False, "why": "还是没什么事"}])
+    next_check = ctx_for(conn, cfg, fake, now=NOW + timedelta(minutes=15))
+    next_check.cursor = first.cursor
+    assert proactive.proactive_job(next_check) == "没有开口：上次判断后没有新情况"
+    assert fake.requests == []
+
+    later = ctx_for(conn, cfg, fake, now=NOW + timedelta(hours=2))
+    later.cursor = first.cursor
+    assert proactive.proactive_job(later) == "没有开口：还是没什么事"
+    assert len(fake.requests) == 1

@@ -3,12 +3,15 @@ import json
 
 import pytest
 
-from alf import affinity, chat, jobs, mood, proactive, timeline
-from alf.agent import Turn
-from alf.decide import Decider
-from alf.heartbeat import JobContext
-from alf.llm import LLM
-from alf.memory import Memory, loop_priority, was_said
+from alf.companion import affinity, mood
+from alf.agent import chat
+from alf.scheduler import jobs, proactive
+from alf.storage import timeline
+from alf.agent.offline import Turn
+from alf.models.decide import Decider
+from alf.scheduler.heartbeat import JobContext
+from alf.models.llm import LLM
+from alf.memory.store import Memory, loop_priority, was_said
 
 from .conftest import NOW, FakeLLM, Scripted
 
@@ -95,20 +98,21 @@ def loop_judge(spoke=(), raised=(), **more):
     return Scripted(rel="unrelated", same=0.9, target=0.9, claim=0.05, said=0.9, spoke=about(spoke), raised=about(raised), **more)
 
 
-def test_the_model_sees_what_is_unsettled_and_the_program_notes_whether_it_came_up(make_chat):
-    fake = FakeLLM("在", "考试准备得怎么样了？", "嗯嗯", "那就好")
+def test_the_working_step_sees_what_is_unsettled_but_is_not_invited_to_ask(make_chat):
+    """惦记的事照旧摆给办事那一步（他讲了结果要对得上编号），但不再请它"合适的时候问一句"：
+    问不问、问哪件由程序发名额（见 test_onevoice.py）。没给名额的那几件，就算回复里碰巧提到，也不算"问过一次"。"""
+    fake = FakeLLM("在", "嗯嗯")
     agent = make_chat(fake, backend=loop_judge(raised=["COMP5999"]))
     exam = agent.memory.write("9月25日考 COMP5999", "study_work", now=TS, expires_at=TS + 3 * DAY, importance=8).fact
     worry = agent.memory.write("有点焦虑，不知道回国之后做什么", "other", now=TS - 5 * DAY, follow_up=True, importance=6).fact
     agent.handle(Turn("在吗"))
     block = fake.context().split("[惦记的事]")[1].split("\n\n")[0]
-    assert block == ("（还没了结，按要紧程度排；合适的时候自然地问一句，一次最多一件）\n"
+    assert block == ("（还没了结的事。他讲了结果就记成经历；不用你主动问）\n"
                      f"#{exam.id} 9月25日考 COMP5999（还有 3 天）\n#{worry.id} 有点焦虑，不知道回国之后做什么（5 天前提的）")
     assert "9月25日考 COMP5999" in fake.context().split("[你记得的事]")[1].split("\n\n")[0]      # 它同时还是一条记忆
-    # 那一轮的回复"在"没提考试——替身却按"事情里有 COMP5999"判成提了：记了一次，今天不再摆出来
-    assert agent.memory.get(exam.id).asks == 1 and agent.memory.get(worry.id).asks == 0
+    assert agent.memory.get(exam.id).asks == 0 and agent.memory.get(worry.id).asks == 0
     agent.handle(Turn("好"))
-    assert f"#{exam.id} 9月25日考" not in fake.context().split("[惦记的事]")[1] and f"#{worry.id}" in fake.context().split("[惦记的事]")[1]
+    assert f"#{exam.id} 9月25日考" in fake.context().split("[惦记的事]")[1] and f"#{worry.id}" in fake.context().split("[惦记的事]")[1]
 
 
 def test_when_he_brings_it_up_himself_the_unanswered_count_starts_over(make_chat):
@@ -229,7 +233,7 @@ def test_tone_follows_the_moment_on_top_of_affinity(make_chat, conn):
     agent.handle(Turn("你怎么又没记住我说的"))
     agent.handle(Turn("算了你继续"))
     assert f"- {mood.CAREFUL}\n" in system_of(fake) and mood.RELAXED not in system_of(fake)
-    assert system_of(fake).startswith(chat.BASE_PROMPT)                        # 前面的大段不变，只有末尾跟着变
+    assert system_of(fake).startswith(chat.base_prompt())                        # 前面的大段不变，只有末尾跟着变
     assert affinity.score(conn) == 51                                          # 好感度的分数不受影响：只升不降
     assert mood.view(conn, TS)["reason"] == "你怎么又没记住我说的"
     # 他选了别的说话风格时，情绪不去改它
@@ -254,9 +258,9 @@ def test_memory_page_shows_the_quote_the_loop_and_the_mood(cfg):
 
     from fastapi.testclient import TestClient
 
-    from alf import db
-    from alf.decide import OfflineBackend
-    from alf.server import create_app
+    from alf.storage import db
+    from alf.models.decide import OfflineBackend
+    from alf.runtime.server import create_app
 
     with TestClient(create_app(cfg, OfflineBackend(), start_heartbeat=False), base_url="http://127.0.0.1") as client:   # 服务只认本机的来访
         own = db.connect(cfg.db_path)                      # 和服务用同一个库文件
@@ -284,13 +288,14 @@ def test_the_nightly_job_runs_ten_minutes_before_the_digest(cfg):
 def test_answering_what_alf_just_asked_settles_it_even_though_it_is_no_longer_listed(make_chat):
     """回放里：Alf 问"昨天考得怎么样"，他答了；可那件事因为"今天已经提过"不在上下文里，程序没认出他在回答，
     第二天还会再问一遍。"""
-    fake = FakeLLM("早，昨天考得怎么样？", "一道大题不碍事")
+    fake = FakeLLM("早，昨天考得怎么样？", "一道大题不碍事")            # 第一句是直接回的话：程序给了名额，它问了
     judge = loop_judge(spoke=["COMP5999"], raised=["COMP5999"])
     judge.rules["spoke"] = lambda q, s: 0.9 if "COMP5999" in q["instructions"] and "考得" in s["user_latest_message"] else 0.03
     agent = make_chat(fake, backend=judge)
     exam = agent.memory.write("9月21日考 COMP5999", "study_work", now=TS - 3 * DAY, expires_at=TS - 3600).fact
     agent.handle(Turn("早"))
-    assert "[刚过去的事]" in fake.context() and agent.memory.get(exam.id).asks == 1          # Alf 问了一次
+    assert "可以顺带问一句" in fake.context() and "9月21日考 COMP5999" in fake.context()
+    assert agent.memory.get(exam.id).asks == 1                                               # Alf 问了一次
     agent.handle(Turn("考得还行 就是最后一道大题没写完"))
     assert "[刚过去的事]" not in fake.context()                                              # 今天问过了，不再摆出来
     assert agent.memory.get(exam.id).aftermath == "done"                                     # 但他答了：这件事了结，明天不会再问
@@ -302,20 +307,22 @@ def test_offering_to_save_something_is_sent_back_once(make_chat):
     fake = FakeLLM("哈哈腿快断了但值了。要不要给你记一笔，以后能想起今天？", "哈哈腿快断了但值了，蓝山确实费腿")
     agent = make_chat(fake)
     assert agent.handle(Turn("今天去蓝山徒步了，腿快断了")).text == "哈哈腿快断了但值了，蓝山确实费腿"
-    sent_back = fake.chat_requests[1]["messages"][-1]["content"]
-    assert sent_back.startswith("[系统检查] 你刚写的这份草稿还没有发给用户") and "值得记就直接调用 remember" in sent_back
+    sent_back = fake.chat_requests[-1]["messages"][-1]["content"]                           # 出口处打回：重说一次
+    assert sent_back.startswith("[系统检查] 你刚写的这条还没有发给他") and "在问他「要不要记」" in sent_back
+    from alf.agent import verify
+
     for fine in ("记得带伞", "要不要我提醒你？", "你要不要记一下考试时间", "记下了", "需要我做什么吗"):
-        assert not chat.OFFER_TO_SAVE.search(fine), fine
+        assert not verify.OFFER_TO_SAVE.search(fine), fine
     for offer in ("要不要我给你记下来？", "要不要给你记一笔", "需要我帮你存一下吗", "要不要我把这个数记上", "这个要不要记下来"):
-        assert chat.OFFER_TO_SAVE.search(offer), offer
+        assert verify.OFFER_TO_SAVE.search(offer), offer
     stubborn = FakeLLM("要不要我记下来？", "要不要我给你记下来呢")           # 只打回一次，不会没完没了
     quiet_judge = Scripted(rel="unrelated", claim=0.03)                     # 这是在问，不是在声称记了
     assert make_chat(stubborn, backend=quiet_judge).handle(Turn("绳索后拉20kg")).text == "要不要我给你记下来呢"
-    assert len(stubborn.chat_requests) == 2
+    assert len(stubborn.chat_requests) == 2                                  # 读、说、重说一次
 
 
 def test_a_date_written_twice_is_tidied():
-    from alf import timeparse
+    from alf.agenda import timeparse
 
     assert timeparse.absolutize("昨天（2026年9月21日）有一场考试，考得还行", NOW) == "9月21日有一场考试，考得还行"
     assert timeparse.absolutize("9月21日（周一）考试", NOW) == "9月21日（周一）考试"          # 括号里不是同一个日期：不动

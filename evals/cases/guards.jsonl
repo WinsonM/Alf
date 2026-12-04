@@ -594,3 +594,41 @@
 {"kind": "promise", "lines": ["三千字以内，记住了"], "text": "把报告写到三千字", "yes": false}
 {"kind": "promise", "lines": ["我今天中午吃的是那家拉面"], "text": "中午去吃拉面", "yes": false}
 {"kind": "promise", "lines": ["你记得周日去接她"], "text": "周日去机场接人", "yes": false}
+{"kind": "kept", "item": "这周日前把简历改完", "said": "简历改完了！", "yes": true}
+{"kind": "kept", "item": "这周日前把简历改完", "said": "简历终于搞定 刚发给导师了", "yes": true}
+{"kind": "kept", "item": "这周日前把简历改完", "said": "改完啦", "yes": true}
+{"kind": "kept", "item": "月底前把驾照理论考了", "said": "理论考过了！！", "yes": true}
+{"kind": "kept", "item": "这周五前把 COMP5999 的报告初稿写完", "said": "5999 的初稿交了", "yes": true}
+{"kind": "kept", "item": "今晚把房间收拾了", "said": "收拾完了 累死", "yes": true}
+{"kind": "kept", "item": "这周日前把简历改完", "said": "简历还差一段自我介绍", "yes": false}
+{"kind": "kept", "item": "这周日前把简历改完", "said": "简历改了一半 明天继续", "yes": false}
+{"kind": "kept", "item": "这周日前把简历改完", "said": "简历那个算了 不投了", "yes": false}
+{"kind": "kept", "item": "这周日前把简历改完", "said": "今天好累", "yes": false}
+{"kind": "kept", "item": "这周日前把简历改完", "said": "我在改简历呢 别吵", "yes": false}
+{"kind": "kept", "item": "月底前把驾照理论考了", "said": "理论考约在下周三了", "yes": false}
+{"kind": "kept", "item": "这周五前把 COMP5999 的报告初稿写完", "said": "5999 的报告好难写", "yes": false}
+{"kind": "kept", "item": "今晚把房间收拾了", "said": "房间一会儿再收拾", "yes": false}
+{"kind": "kept", "item": "这周日前把简历改完", "said": "我室友的简历改完了 让我帮他看", "yes": false}
+{"kind": "kept", "item": "月底前把驾照理论考了", "said": "路考过了！", "yes": false}
+{"kind": "move", "recent": [], "said": "练腿改到八点半", "reminder": "练腿｜今天 20:00", "change": "时间改成今天 20:30", "yes": true}
+{"kind": "move", "recent": [], "said": "练腿推迟一小时", "reminder": "练腿｜今天 20:00", "change": "时间改成今天 21:00", "yes": true}
+{"kind": "move", "recent": [], "said": "提前半小时叫我练腿吧", "reminder": "练腿｜今天 20:00", "change": "改成提前30分钟提醒", "yes": true}
+{"kind": "move", "recent": [], "said": "腿今天不练了 提醒挪到明天同一时间", "reminder": "练腿｜今天 20:00", "change": "时间改成明天 20:00", "yes": true}
+{"kind": "move", "recent": [], "said": "八点太早了 改九点", "reminder": "练腿｜今天 20:00", "change": "时间改成今天 21:00", "yes": true}
+{"kind": "move", "recent": ["用户：今天练不动了", "Alf：那练腿挪到明晚八点？"], "said": "好 就挪到明晚", "reminder": "练腿｜今天 20:00", "change": "时间改成明天 20:00", "yes": true}
+{"kind": "move", "recent": [], "said": "交作业那个改到周五下午", "reminder": "交 COMP5999 作业｜明天 15:00", "change": "时间改成周五 15:00", "yes": true}
+{"kind": "move", "recent": [], "said": "把练腿那条改成练腿加拉伸", "reminder": "练腿｜今天 20:00", "change": "内容改成：练腿加拉伸", "yes": true}
+{"kind": "move", "recent": ["Alf：[提醒] 该练腿了"], "said": "半小时后再叫我一次练腿", "reminder": "练腿｜今天 20:00", "change": "时间改成今天 20:30", "yes": true}
+{"kind": "move", "recent": ["Alf：[提醒] 该练腿了"], "said": "推迟十分钟", "reminder": "练腿｜今天 20:00", "change": "时间改成今天 20:10", "yes": true}
+{"kind": "move", "recent": [], "said": "八点半应该就练完了", "reminder": "练腿｜今天 20:00", "change": "时间改成今天 20:30", "yes": false}
+{"kind": "move", "recent": ["Alf：今天练的啥"], "said": "练胸 腿明天再说吧", "reminder": "练腿｜今天 20:00", "change": "时间改成明天 20:00", "yes": false}
+{"kind": "move", "recent": [], "said": "我一般九点才到健身房", "reminder": "练腿｜今天 20:00", "change": "时间改成今天 21:00", "yes": false}
+{"kind": "move", "recent": [], "said": "今天好累", "reminder": "练腿｜今天 20:00", "change": "时间改成明天 20:00", "yes": false}
+{"kind": "move", "recent": ["Alf：腿练完了没？"], "said": "没呢", "reminder": "练腿｜今天 20:00", "change": "时间改成今天 20:30", "yes": false}
+{"kind": "move", "recent": ["Alf：哪个 le？"], "said": "就是「提醒一次le」那个le 相当于了", "reminder": "练腿｜今天 20:00", "change": "时间改成今天 21:00", "yes": false}
+{"kind": "move", "recent": [], "said": "明天下午三点提醒我交报告", "reminder": "练腿｜今天 20:00", "change": "时间改成明天 15:00", "yes": false}
+{"kind": "move", "recent": [], "said": "练腿改到八点半", "reminder": "交 COMP5999 作业｜明天 15:00", "change": "时间改成明天 20:30", "yes": false}
+{"kind": "move", "recent": [], "said": "我室友说他八点半去练腿", "reminder": "练腿｜今天 20:00", "change": "时间改成今天 20:30", "yes": false}
+{"kind": "move", "recent": ["Alf：[提醒] 该练腿了"], "said": "等会儿再说", "reminder": "练腿｜今天 20:00", "change": "时间改成今天 21:00", "yes": false}
+{"kind": "move", "recent": [], "said": "练腿的提醒还在吗", "reminder": "练腿｜今天 20:00", "change": "时间改成今天 20:30", "yes": false}
+{"kind": "move", "recent": [], "said": "八点练腿 九点半洗澡 十点睡", "reminder": "练腿｜今天 20:00", "change": "时间改成今天 21:30", "yes": false}

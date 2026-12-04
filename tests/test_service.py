@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from alf import service
+from alf.runtime import service
 
 
 def test_plist_keeps_alf_alive_and_starts_it_at_login(tmp_path):

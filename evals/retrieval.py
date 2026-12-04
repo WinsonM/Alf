@@ -13,7 +13,8 @@ import json
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from alf import db, fts, retrieve
+from alf.memory import retrieve
+from alf.storage import db, fts
 
 CASES = Path(__file__).parent / "cases"
 MODES = ("keyword", "vector", "hybrid")
@@ -64,7 +65,7 @@ def found(conn, ids, question: dict, mode: str, embedder, limit: int = K) -> lis
 
 
 def run(args) -> int:
-    from alf import embed
+    from alf.memory import embed
 
     now = datetime.fromisoformat("2026-11-18T12:00").replace(tzinfo=__import__("zoneinfo").ZoneInfo("Australia/Sydney"))
     conn, ids = build(now)

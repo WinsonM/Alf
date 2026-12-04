@@ -7,13 +7,14 @@ from pathlib import Path
 
 import pytest
 
-from alf import db, imessage, timeline
-from alf.agent import Turn
-from alf.chat import ChatAgent
+from alf.storage import db, timeline
+from alf.channels import imessage
+from alf.agent.offline import Turn
+from alf.agent.chat import ChatAgent
 from alf.config import IMessageConfig, normalize_handle
-from alf.decide import Decider
-from alf.imessage import ChannelError, ChatDB, IMessageChannel, decode_attributed_body
-from alf.llm import LLM
+from alf.models.decide import Decider
+from alf.channels.imessage import ChannelError, ChatDB, IMessageChannel, decode_attributed_body
+from alf.models.llm import LLM
 
 from .conftest import NOW, FakeLLM, Scripted
 
@@ -109,9 +110,10 @@ def rig(cfg, chatdb):
     fake, out, clock = FakeLLM(), Outbox(), [NOW.timestamp()]
     conn = db.connect(cfg.db_path)
     agent = ChatAgent(conn, LLM(fake, conn), Decider(Scripted(rel="unrelated"), conn), cfg, clock=lambda: NOW)
-    channel = IMessageChannel(cfg, agent.handle, sender=out, clock=lambda: clock[0])
+    pauses = []
+    channel = IMessageChannel(cfg, agent.handle, sender=out, clock=lambda: clock[0], pause=pauses.append)
     return type("Rig", (), {"cfg": cfg, "fake": fake, "out": out, "clock": clock, "conn": conn, "agent": agent,
-                            "channel": channel, "chatdb": chatdb})
+                            "channel": channel, "chatdb": chatdb, "pauses": pauses})
 
 
 def test_old_messages_are_ignored_and_new_ones_get_a_reply(rig):
@@ -121,10 +123,12 @@ def test_old_messages_are_ignored_and_new_ones_get_a_reply(rig):
     rig.fake.script += [[("create_reminder", {"title": "交作业", "time_text": "明天下午三点"})], "好嘞～"]
     receive(rig.chatdb, "明天下午三点提醒我交作业")
     rig.channel.step()
-    assert rig.out.sent == [(OWNER, "好嘞～\n⏰ 交作业｜明天 9月23日（周三）15:00")]
+    # 它说的话和程序附的回执分两条发；库里还是一条回复
+    assert rig.out.sent == [(OWNER, "好嘞～"), (OWNER, "⏰ 交作业｜明天 9月23日（周三）15:00")]
+    assert rig.conn.execute("SELECT COUNT(*) FROM episodes WHERE role = 'alf'").fetchone()[0] == 1
     assert rig.agent.reminders.pending()[0].title == "交作业"
     rig.channel.step()                                   # 不会重复处理，也不会重复发送
-    assert len(rig.out.sent) == 1 and len(rig.fake.chat_requests) == 2
+    assert len(rig.out.sent) == 2 and len(rig.fake.chat_requests) == 2      # 提醒建成了：直接交给说话那一步，不再回头写要点
     assert rig.channel.status["ok"] is True and rig.channel.status["last_inbound"] == int(NOW.timestamp())
     turn = rig.conn.execute("SELECT channel, text FROM episodes WHERE role = 'user'").fetchone()
     assert tuple(turn) == ("imessage", "明天下午三点提醒我交作业")
@@ -287,3 +291,59 @@ def test_send_script_compiles_on_this_mac(tmp_path):
 
 def test_turn_from_imessage_carries_its_channel():
     assert Turn("hi", channel=imessage.CHANNEL).channel == "imessage"
+
+
+# --- 一条回复分几条发（2026-11-22，用户：一句话拆成几条发才像人）---------------------------------
+
+def test_a_chat_reply_goes_out_one_line_at_a_time_with_a_pause_between(rig):
+    rig.channel.step()
+    rig.fake.script.append("诶？\n怎么突然说这个\n我叫真 不换")
+    receive(rig.chatdb, "你改名吧")
+    rig.channel.step()
+    assert [text for _, text in rig.out.sent] == ["诶？", "怎么突然说这个", "我叫真 不换"]
+    assert len(rig.pauses) == 2 and all(0.8 <= seconds <= 2.5 for seconds in rig.pauses)        # 第一条立刻发，后两条各等一下
+    row = rig.conn.execute("SELECT text, delivered_at FROM episodes WHERE role = 'alf'").fetchall()
+    assert [(r["text"], bool(r["delivered_at"])) for r in row] == [("诶？\n怎么突然说这个\n我叫真 不换", True)]   # 库里还是一条回复
+    # 他长按其中一条回复、或者给其中一条点了 👍：对回的是这同一条回复
+    quoted = rig.channel._quoted("怎么突然说这个")
+    assert quoted.mine and quoted.episode_id == rig.channel._sent_episode("我叫真 不换")["id"]
+    assert all(rig.channel._is_echo(part) for part in ("诶？", "怎么突然说这个", "我叫真 不换"))   # 每一条都认得是自己发的
+
+
+def test_more_than_three_lines_and_messages_that_are_not_chat_stay_whole(rig):
+    rig.channel.step()
+    poem = "一行\n两行\n三行\n四行"
+    rig.fake.script.append(poem)
+    receive(rig.chatdb, "写首诗")
+    rig.channel.step()
+    timeline.post(rig.conn, "briefing", "早\n今天还有 1 个安排：\n09:00 开会", int(NOW.timestamp()), "imessage")
+    rig.channel.step()
+    assert [text for _, text in rig.out.sent] == [poem, "☀️ 早\n今天还有 1 个安排：\n09:00 开会"] and rig.pauses == []
+
+
+def test_a_send_that_fails_halfway_resumes_without_repeating_what_went_out(rig):
+    rig.channel.step()
+    sent, calls = [], []
+
+    def flaky(handle, text):
+        calls.append(text)
+        if len(calls) == 2:
+            raise ChannelError("「信息」没响应")
+        sent.append(text)
+
+    rig.channel.sender = flaky
+    rig.fake.script.append("诶？\n怎么突然说这个\n我叫真 不换")
+    receive(rig.chatdb, "你改名吧")
+    rig.channel.step()
+    assert sent == ["诶？"] and rig.channel.status["ok"] is False
+    rig.clock[0] += 60
+    rig.channel.step()
+    assert sent == ["诶？", "怎么突然说这个", "我叫真 不换"]                                  # 第一条没有再发一遍
+
+
+def test_the_flood_guard_counts_replies_not_the_messages_they_were_split_into(rig):
+    rig.channel.step()
+    for _ in range(8):                                                       # 一分钟里 8 条回复、每条拆成 3 条：24 条消息
+        timeline.post(rig.conn, "chat", "嗯\n知道了\n这就去", int(NOW.timestamp()), "imessage")
+    rig.channel.step()
+    assert len(rig.out.sent) == 24 and rig.channel.status["ok"] is True      # 没有被当成"出了循环"而停发

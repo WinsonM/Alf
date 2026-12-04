@@ -339,7 +339,8 @@ def test_reply_details_and_a_longer_body_are_kept_for_drafting_a_reply(box):
 
 
 def test_three_mailboxes_only_need_an_address_and_an_app_password(monkeypatch):
-    from alf import config, connectors
+    from alf import config
+    from alf import connectors
 
     for key in ("ALF_EMAIL_HOST", "ALF_EMAIL_USER", "ALF_EMAIL_PASSWORD", "ALF_GMAIL_USER", "ALF_GMAIL_PASSWORD",
                 "ALF_163_USER", "ALF_163_PASSWORD", "ALF_QQ_USER", "ALF_QQ_PASSWORD"):

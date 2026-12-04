@@ -1,6 +1,6 @@
 import sqlite3
 
-from alf import db, timeline
+from alf.storage import db, timeline
 
 
 def test_old_database_gains_the_new_columns_and_keeps_its_rows(tmp_path):

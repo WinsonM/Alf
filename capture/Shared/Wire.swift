@@ -1,6 +1,6 @@
 import Foundation
 
-/// 手表、手机、Mac 三端说好的几个名字。改了这里，三端要一起改（Mac 端在 alf/intake.py）。
+/// 手表、手机、Mac 三端说好的几个名字。改了这里，三端要一起改（Mac 端在 alf/media/intake.py）。
 enum Wire {
     /// 手表传文件给手机时带的两样东西：这一段是什么时候开始录的（墙上时间，秒）、哪个设备录的。
     static let startedAt = "startedAt"

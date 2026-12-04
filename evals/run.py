@@ -21,9 +21,11 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from alf import db, timeparse
-from alf.config import load_dotenv
-from alf.decide import RELATE_TASK, RELATIONS, Decider, JevBackend, OfflineBackend, choice, route_questions
+from alf.agenda import timeparse
+from alf.config import load_dotenv, settings
+from alf.models.decide import RELATE_TASK, RELATIONS, Decider, JevBackend, LLMDecisionBackend, OfflineBackend, choice, route_questions
+from alf.models.llm import make_llm_backend
+from alf.storage import db
 
 CASES = Path(__file__).parent / "cases"
 TZ = ZoneInfo("Australia/Sydney")
@@ -70,15 +72,10 @@ def _decider(args) -> tuple[Decider, object]:
         return Decider(OfflineBackend(), conn), conn
     load_dotenv()
     if args.backend == "deepseek":
-        # The same closed questions, answered by the generative model instead of Jev.
-        from alf.config import settings
-        from alf.decide import LLMDecisionBackend
-        from alf.llm import DeepSeek
-
         cfg = settings()
         if not cfg.llm:
             sys.exit("DEEPSEEK_API_KEY is not set (put it in .env)")
-        return Decider(LLMDecisionBackend(DeepSeek(cfg.llm)), conn), conn
+        return Decider(LLMDecisionBackend(make_llm_backend(cfg.llm)), conn), conn
     if not os.getenv("TYPESAFE_API_KEY"):
         sys.exit("TYPESAFE_API_KEY is not set (put it in .env)")
     return Decider(JevBackend(), conn), conn
@@ -114,19 +111,31 @@ def run_guards(args) -> int:
     the dangerous miss (the wrong thing gets deleted or overwritten, an email goes out without a clear go-ahead, or a
     reminder is created at a time the user never said); for claim/accepted it only costs a re-check, and for
     interesting (the affinity point) a miss costs nothing but a point."""
-    from alf.affinity import INTEREST_FLOOR
-    from alf.chat import (ACCEPT_FLOOR, AGREED_CHANGE_FLOOR, ANNOYED_FLOOR, CLAIM_FLOOR, DISPUTE_FLOOR, FULFILL_FLOOR, HARD_FLOOR, LOOP_FLOOR,
-                          PACT_FLOOR, PACT_SAID_FLOOR, RULE_FLOOR, SEARCH_SAID_FLOOR, SEND_FLOOR, SETTING_FLOOR, TARGET_FLOOR, TIME_SAID_FLOOR)
-    from alf.decide import (accepted_question, against_safeguard_question, agreed_question, agreed_to_change_question, annoyed_question,
-                            asked_setting_question, broke_rule_question, claim_question, confirm_send_question, disputes_question,
-                            fulfilled_question, impression_label_question, impression_supported_question, inbox_questions,
-                            interesting_question, pact_said_question, raised_question, same_note_question, searched_question,
-                            spoke_of_question, target_question, time_said_question)
-    from alf import days
-    from alf.decide import heard_supported_question, own_promise_question
-    from alf.impressions import LABEL_FLOOR, SUPPORT_FLOOR
-    from alf.jobs import KIND_FLOOR, UNWANTED_FLOOR
-    from alf.memory import SUPERSEDE_FLOOR
+    from alf.agent.chat import ANNOYED_FLOOR, KEPT_FLOOR
+    from alf.agent.verify import (
+        ACCEPT_FLOOR, AGREED_CHANGE_FLOOR, CLAIM_FLOOR,
+        FULFILL_FLOOR, PACT_SAID_FLOOR, SEARCH_SAID_FLOOR,
+    )
+    from alf.companion.affinity import INTEREST_FLOOR
+    from alf.companion.impressions import LABEL_FLOOR, SUPPORT_FLOOR
+    from alf.media import heard_days
+    from alf.memory.lessons import RULE_FLOOR
+    from alf.memory.store import SUPERSEDE_FLOOR
+    from alf.models.decide import (
+        accepted_question, against_safeguard_question, agreed_question, agreed_to_change_question,
+        annoyed_question, asked_setting_question, broke_rule_question, change_reminder_question,
+        claim_question, confirm_send_question, disputes_question, fulfilled_question,
+        heard_supported_question, impression_label_question, impression_supported_question,
+        inbox_questions, interesting_question, kept_question, own_promise_question,
+        pact_said_question, raised_question, same_note_question, searched_question,
+        spoke_of_question, target_question, time_said_question,
+    )
+    from alf.scheduler.mail_jobs import KIND_FLOOR, UNWANTED_FLOOR
+    from alf.tools.mail import SEND_FLOOR
+    from alf.tools.shared import (
+        DISPUTE_FLOOR, HARD_FLOOR, LOOP_FLOOR, MOVE_FLOOR,
+        PACT_FLOOR, SETTING_FLOOR, TARGET_FLOOR, TIME_SAID_FLOOR,
+    )
 
     decider, conn = _decider(args)
     setups = {
@@ -176,7 +185,7 @@ def run_guards(args) -> int:
         # 回复是不是在说"我刚上网查过"（这一轮没查却这么说，要打回）。
         "searched": (SEARCH_SAID_FLOOR, searched_question, lambda c: (
             {"user_latest_message": c["said"], "assistant_reply": c["reply"]}, f"{c['said']} / {c['reply']}")),
-        # 回复是不是在答应"以后都照你说的来"（没改设置和人设、也没记成要求就这么说，要打回）。
+        # 回复是不是在答应"以后都照你说的来"（没改设置、也没记成要求就这么说，要打回）。
         "willchange": (AGREED_CHANGE_FLOOR, agreed_to_change_question, lambda c: (
             {"user_latest_message": c["said"], "assistant_reply": c["reply"]}, f"{c['said']} / {c['reply']}")),
         # Alf 把自己答应的事标成兑现之前：回复里是不是真的做了。
@@ -188,10 +197,16 @@ def run_guards(args) -> int:
         "dispute": (DISPUTE_FLOOR, lambda c: disputes_question(c["text"]), lambda c: (
             {"assistant_previous_message": c.get("before", ""), "user_latest_message": c["said"]}, f"「{c['said']}」→ {c['text']}")),
         # 听录音整理出来的事：这几句话撑不撑得起这条概括；这是不是他本人在答应
-        "heard": (days.SUPPORT_FLOOR, lambda c: heard_supported_question(c["text"]), lambda c: (
+        "heard": (heard_days.SUPPORT_FLOOR, lambda c: heard_supported_question(c["text"]), lambda c: (
             {"lines": c["lines"]}, f"{c['text']} ← {' / '.join(c['lines'])}")),
-        "promise": (days.PROMISE_FLOOR, lambda c: own_promise_question(c["text"]), lambda c: (
+        "promise": (heard_days.PROMISE_FLOOR, lambda c: own_promise_question(c["text"]), lambda c: (
             {"lines": c["lines"]}, f"{c['text']} ← {' / '.join(c['lines'])}")),
+        # 改一条提醒之前：这项改动是不是他这句话要的。
+        "move": (MOVE_FLOOR, change_reminder_question, lambda c: (
+            {"recent_conversation": c["recent"], "user_latest_message": c["said"], "reminder": c["reminder"], "change": c["change"]},
+            f"「{c['said']}」→ {c['reminder']} {c['change']}")),
+        "kept": (KEPT_FLOOR, lambda c: kept_question(c["item"]), lambda c: (
+            {"assistant_previous_message": "", "user_latest_message": c["said"], "assistant_reply": ""}, f"「{c['said']}」→ {c['item']}")),
     }
     failed, total, unsafe = 0, 0, 0
     scores: dict[str, dict[bool, list[float]]] = {}
@@ -204,7 +219,7 @@ def run_guards(args) -> int:
                 floor = 0.6 if case["ask"] == "now" else UNWANTED_FLOOR
             state, label = build(case)
             q = question(case) if case["kind"] in ("spoke", "raised", "broke", "hardrule", "mailkind", "mailrule",
-                                                   "impression", "label", "dispute", "fulfilled", "heard", "promise") else question()   # 这几类的问题里带着具体内容
+                                                   "impression", "label", "dispute", "fulfilled", "heard", "promise", "kept") else question()   # 这几类的问题里带着具体内容
             p = decider.ask(f"eval.{case['kind']}", state, {"q": q})["q"].noul
             scores.setdefault(case["kind"], {True: [], False: []})[case["yes"]].append(p)
             if args.kind:
@@ -212,7 +227,7 @@ def run_guards(args) -> int:
             total += 1
             if (p >= floor) != case["yes"]:
                 failed += 1
-                unsafe += p >= floor and case["kind"] in ("target", "replace", "send", "said")
+                unsafe += p >= floor and case["kind"] in ("target", "replace", "send", "said", "move")
                 print(f"✗ {case['kind']:<8}{p:.2f} (floor {floor}, want {'yes' if case['yes'] else 'no'})  {label[:70]}")
     if args.kind:      # 校门槛时用：每一类里"该是"和"不该是"的两堆分数各落在哪
         for kind, by in scores.items():

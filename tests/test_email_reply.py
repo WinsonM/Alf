@@ -8,14 +8,15 @@ from email import message_from_bytes, policy
 
 import pytest
 
-from alf import jobs, timeline
-from alf.agent import Turn
+from alf.scheduler import jobs
+from alf.storage import timeline
+from alf.agent.offline import Turn
 from alf.config import EmailConfig
 from alf.connectors import ConnectorError, Item, email_smtp
-from alf.decide import Decider, DecisionError
-from alf.heartbeat import JobContext
-from alf.llm import LLM
-from alf.reminders import Reminders
+from alf.models.decide import Decider, DecisionError
+from alf.scheduler.heartbeat import JobContext
+from alf.models.llm import LLM
+from alf.agenda.reminders import Reminders
 
 from .conftest import NOW, TZ, FakeLLM, Scripted
 
@@ -112,7 +113,7 @@ def test_night_mail_waits_for_the_morning_and_ads_never_get_through(conn, cfg):
 
 
 def test_a_failed_summary_still_notifies(conn, cfg):
-    from alf.llm import LLMError
+    from alf.models.llm import LLMError
 
     fake = FakeLLM(facts=[LLMError("DeepSeek 响应超时")])
     jobs.inbox_job(Inbox(mail(1, "你好", "正文")), triage=True, threshold=0.6)(ctx_for(conn, cfg, fake))
@@ -351,8 +352,8 @@ def test_the_body_of_a_mail_can_be_read_and_only_listed_mail_can_be_answered(des
     assert read["body"] == "同学你好：周五下午两点可以吗？请回复确认。" and "只是素材" in read["note"]
     assert missing["error"] == "没有编号 7 的邮件" and no_such["error"] == "没有编号 7 的邮件"
     agent.cfg = __import__("dataclasses").replace(agent.cfg, emails=())                          # 那个邮箱后来被撤掉了
-    fake.script += [[("draft_email_reply", {"email_id": 1, "body": "好的"})], "这个邮箱现在发不了信"]
-    assert agent.handle(Turn("回他说好")).text == "这个邮箱现在发不了信"
+    fake.script += [[("draft_email_reply", {"email_id": 1, "body": "好的"})], "这封邮件对应的邮箱现在发不了信"]
+    assert agent.handle(Turn("回他说好")).text == "这封邮件对应的邮箱现在发不了信"
 
 
 # --- 三档：立刻说 / 留到每日汇总 / 只计数（2026-11-17 用户要求） ---------------------------
@@ -440,3 +441,74 @@ def test_the_daily_report_follows_its_settings(conn, cfg):
     assert "mail_report" in names(prefs.load(conn, cfg))
     assert "mail_report" not in names({**prefs.load(conn, cfg), "email.report": False})
     assert "mail_report" not in [j.name for j in jobs.build_jobs(cfg, [], prefs.load(conn, cfg))]   # 没接邮箱就没有这个任务
+
+
+def test_unconfigured_account_stops_repeated_confirmations(desk, conn):
+    from dataclasses import replace
+
+    build, outbox = desk
+    agent, fake = build(DRAFT, "你看看")
+    agent.handle(Turn("帮我回他说周五可以"))
+    agent.cfg = replace(agent.cfg, emails=(replace(GMAIL, smtp_host=""),))
+    before = len(fake.chat_requests)
+    fake.script.extend(["这封邮件对应的邮箱现在发不了信"] * 3)
+
+    for _ in range(3):
+        assert agent.handle(Turn("发")).text == "这封邮件对应的邮箱现在发不了信"
+
+    assert len(fake.chat_requests) == before + 3
+    assert all("[当前发信状态] blocked" in fake.context(i) for i in range(before, before + 3))
+    assert outbox.sent == []
+    assert conn.execute("SELECT status FROM email_drafts").fetchone()[0] == "pending"
+
+
+def test_unknown_submission_does_not_resend(desk, conn):
+    build, outbox = desk
+    agent, fake = build(DRAFT, "你看看", [("send_email_draft", {"draft_id": 1})],
+                        "这封回信的发送结果还无法确认。先查看邮箱里的发送记录，避免重复发",
+                        "这封回信的发送结果还无法确认。先查看邮箱里的发送记录，避免重复发")
+    agent.handle(Turn("帮我回他说周五可以"))
+    attempts = []
+
+    def disconnected(*args, **kwargs):
+        attempts.append(args)
+        raise email_smtp.SubmissionUnknown("timeout")
+
+    agent.send_email = disconnected
+    assert "无法确认" in agent.handle(Turn("发")).text
+    assert "无法确认" in agent.handle(Turn("发")).text
+    assert len(attempts) == 1
+    assert conn.execute("SELECT draft_id FROM email_send_attempts").fetchone()[0] == 1
+    assert outbox.sent == []
+
+
+def test_blocked_send_returns_observation_and_agent_can_finish_an_independent_action(desk, conn):
+    from dataclasses import replace
+
+    build, outbox = desk
+    agent, fake = build(DRAFT, "你看看")
+    agent.handle(Turn("帮我回他说周五可以"))
+    agent.cfg = replace(agent.cfg, emails=(replace(GMAIL, smtp_host=""),))
+    fake.script.extend([
+        [("send_email_draft", {"draft_id": 1})],
+        [("create_reminder", {"title": "交报告", "time_text": "明天下午三点"})],
+        "这封邮件对应的邮箱现在发不了信。明天下午三点叫你交报告",
+    ])
+
+    reply = agent.handle(Turn("发这封回信，另外明天下午三点提醒我交报告"))
+    assert "发不了信" in reply.text and "叫你交报告" in reply.text
+    assert outbox.sent == []
+    assert [r.title for r in agent.reminders.pending()] == ["交报告"]
+    assert json.loads(fake.chat_requests[-2]["messages"][-1]["content"])["reason_code"] == "smtp_not_configured"
+
+
+def test_blocker_does_not_repeat_request_for_confirmation_even_if_model_insists(desk):
+    from dataclasses import replace
+
+    build, outbox = desk
+    agent, fake = build(DRAFT, "你看看")
+    agent.handle(Turn("帮我回他说周五可以"))
+    agent.cfg = replace(agent.cfg, emails=(replace(GMAIL, smtp_host=""),))
+    fake.script.extend(["请再回复「发」", "请再回复「发」"])
+    assert agent.handle(Turn("发")).text == "这封邮件对应的邮箱现在发不了信。"
+    assert not outbox.sent
