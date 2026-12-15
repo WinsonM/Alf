@@ -29,7 +29,7 @@ from alf.connectors import email_smtp
 from alf.connectors.email_imap import ImapEmail
 from alf.media import asr, intake
 from alf.models.decide import Backend, Decider
-from alf.models.llm import LLM, LLMBackend
+from alf.models.llm import LLM, LLMBackend, make_llm_routes
 from alf.scheduler.heartbeat import Heartbeat, job_status
 from alf.scheduler.jobs import FAST_JOBS, HEAVY_JOBS, build_jobs
 from alf.storage import db
@@ -83,9 +83,11 @@ class ServerContext:
     check_outbox: Callable
 
     def status_payload(self) -> dict:
-        now = datetime.now(self.cfg.tz)
         with self.lock:
-            job_rows = job_status(self.conn, build_jobs(self.cfg, self.active_connectors, prefs.load(self.conn, self.cfg)), now)
+            current = prefs.load(self.conn, self.cfg)
+            tz = prefs.active_tz(self.cfg, current)
+            now = datetime.now(tz)
+            job_rows = job_status(self.conn, build_jobs(self.cfg, self.active_connectors, current), now)
             counts = {
                 "reminders": self.conn.execute("SELECT COUNT(*) FROM reminders WHERE status = 'pending'").fetchone()[0],
                 "facts": self.conn.execute("SELECT COUNT(*) FROM facts WHERE valid_to IS NULL").fetchone()[0],
@@ -96,11 +98,13 @@ class ServerContext:
         channel_rows = self.channels.statuses()
         if self.imessage is None:
             channel_rows.insert(0, {"name": "imessage", "label": "iMessage", "configured": False})
+        place_label = str(current.get("location.place") or "").strip()
         return {
             "brain": self.llm_backend.name if self.llm_backend else self.backend.name,
             "model": self.llm_backend.model if self.llm_backend else None,
             "backend": self.backend.name,
-            "tz": self.cfg.tz.key,
+            "tz": tz.key,
+            "place": place_label,
             "now": int(now.timestamp()),
             "heartbeat": {
                 "alive": alive,
@@ -137,11 +141,13 @@ def create_app(
     env_path = env_path or env_file()
     conn = db.connect(cfg.db_path, check_same_thread=False)
     lock = threading.Lock()
+    llm_routes = make_llm_routes(cfg) if llm_backend else {}
     agent = make_agent(
         db.connect(cfg.db_path, check_same_thread=False),
         cfg,
         backend,
         llm_backend,
+        llm_routes=llm_routes,
         async_postprocess=True,
     )
     turn_lock = threading.Lock()
@@ -157,7 +163,7 @@ def create_app(
     background = Heartbeat(
         cfg, lambda current: lane(current, "slow"),
         make_decider=lambda c: Decider(backend, c),
-        make_llm=(lambda c: LLM(llm_backend, c)) if llm_backend else None,
+        make_llm=(lambda c: LLM(llm_backend, c, routes=llm_routes)) if llm_backend else None,
         name="alf-background",
     )
     listening = Heartbeat(cfg, lambda current: lane(current, "heavy"), make_decider=lambda c: Decider(backend, c), name="alf-listening")

@@ -16,6 +16,7 @@
 - [架构总览](#架构总览)
 - [分层依赖（20 层 DAG）](#分层依赖20-层-dag)
 - [一条消息的生命周期](#一条消息的生命周期)
+- [Alf 怎么记住一件事](#alf-怎么记住一件事)
 - [心跳：没人说话时做什么](#心跳没人说话时做什么)
 - [模型分工与降级](#模型分工与降级)
 - [程序把关的安全边界](#程序把关的安全边界)
@@ -162,9 +163,11 @@ sequenceDiagram
     CA->>CA: 记入时间线 · 过期记忆 · 反馈与否认识别
     CA->>CTX: 组装上下文（时间地点、提醒、日历、邮件、分层记忆、语气样例、节奏提示）
     loop 最多 5 次模型决策
+        WL->>TR: definitions() 读取最新设置，检查可用性
+        TR-->>WL: 复用静态定义，生成动态参数和说明
         WL->>WL: llm.chat("chat", temperature=1.0, presence_penalty=0.3)
         alt 调用工具
-            WL->>TR: 校验能力 / 参数 / 授权 → 守门 → 执行
+            WL->>TR: 再次检查可用性 → 安全钩子 → 处理器
             TR-->>WL: 真实结果（成功 / 失败 / 阻塞 / 未知）+ 回执
         else 给出草稿
             WL->>V: 硬核验（声称办成？回执对得上？个人要求？形式瑕疵？）
@@ -187,6 +190,18 @@ sequenceDiagram
 - **语气复核**（[style_review.py](alf/agent/style_review.py)，可选）不消耗工具步数预算；即使前面已用满工具步数，被打回时也保留一次重写机会。
 - **节奏控制**（[speak.py](alf/agent/speak.py) 的 `pacing`）：去重近期叮嘱、抑制连续问句、表情冷却，并检测近 3 条回复里重复的起手词 / 反应词，提醒模型换一种切入方式。
 - **回复后的重操作异步化**：常驻服务中 `ChatAgent(async_postprocess=True)`，回复发出、释放 `turn_lock` 后，把当轮不可变快照提交给单线程 `ThreadPoolExecutor`。工作线程使用**自己的 SQLite 连接**和独立的 `LLM` / `Decider` / `Memory` 实例串行执行，绝不跨线程共享主连接；FastAPI `lifespan` 退出时调用 `agent.shutdown(wait=True)` 排空队列。单元测试默认同步执行，无需 `sleep`。
+
+---
+
+## Alf 怎么记住一件事
+
+比如你原来住在悉尼，后来告诉 Alf “我搬到上海了”。查本地天气时，它用现在的所在地。你问“我以前住过哪儿”时，它会沿着记忆的修改记录核对原话。如果你当时说的是“你记错了，我没住过悉尼”，它就不会把悉尼当成旧居。
+
+- **最近的对话**保留 24 小时内最多 64 条时间线记录。当日滑出窗口的记录每积累 8 条，就尝试更新日摘要。满 3 天的日摘要按周合并，尽量保留事情的经过、明确说出的感受和没聊完的话题。
+- **共同经历**和个人经历分开检索。问“我们以前有什么梗”时，即使没提梗的名字也能找到记录。记忆页会并排展示能从聊天记录核实的双方原话。
+- **检查记忆**时，可以看聊天里的即时回执和每晚的记忆汇总。同一项更新可以在两处出现。生成日摘要时会跳过汇总和回执，避免把它们当成新对话再记一次。
+
+实现见 [上下文组装](alf/agent/chat_context.py)、[历史变化](alf/memory/transitions.py) 和 [摘要压缩](alf/memory/compaction.py)。
 
 ---
 
@@ -238,7 +253,7 @@ flowchart LR
 | 边界 | 怎么保证 |
 |---|---|
 | 时间由代码算 | 模型只传时间原话，程序解析；有看不懂的部分就不执行、改为询问 |
-| 改动只能通过工具 | 每次改动由程序记一行回执（`⏰ 🗑 📝 📅 ☑️ ✉️ 📤 ⚙️ 🤝`）；模型伪造的同类行会被删掉 |
+| 改动只能通过工具 | 每次改动由程序记一行回执（`⏰ 🗑 📝 📅 ☑️ ✉️ 📤 ⚙️ 📍 🤝`）；模型伪造的同类行会被删掉 |
 | 写操作先核对意图 | 改 / 取消提醒、删记忆、撤销日历条目、改设置、定规矩之前，判断模型确认"这是不是用户这句话要的那一条" |
 | **判断不了就不动手（Fail-Closed）** | 上述守门在判断服务异常时一律拦截，工具返回"当前无法核实你的意图，暂时没有改动，请稍后再试"，与"意图不符"的拒绝提示区分开 |
 | 发信必须明确确认 | 草稿须在之前的回复里给你看过、确认紧跟草稿、你明说"发"，没听清的语音不算 |
@@ -252,7 +267,20 @@ flowchart LR
 
 ## 对话工具一览
 
-工具定义在 [alf/tools/registry.py](alf/tools/registry.py)，处理器在 `alf/tools/` 各领域模块中，由 [alf/tools/\_\_init\_\_.py](alf/tools/__init__.py) 统一绑定。
+Alf 在[工具注册表](alf/tools/registry.py)里把每个工具的定义、处理函数和可用性检查放在一起。工具名取自处理函数名。注册时会检查重复名称、缺失的处理函数、调用签名和必填参数。
+
+每次请求聊天模型前，[WorkLoop](alf/agent/work_loop.py) 都会调用 `ToolRegistry.definitions()`。注册表读取最新设置，过滤不可用的工具。28 个工具中，22 个复用静态定义，另外 6 个按需生成参数和说明。
+
+| 动态工具 | 跟随什么变化 |
+|---|---|
+| `change_setting` | 聊天可改的设置、开关状态、可选值和数值范围 |
+| `remember`、`note_correction`、`make_pact` | 记忆类别、要求的适用范围、邮件处理偏好和约定参与方 |
+| `recall` | 关闭录音功能后，工具说明会去掉录音检索 |
+| `mcp_call` | 只列出当前启用的服务器名。没有服务器可用时隐藏该工具 |
+
+例如，你在聊天里关掉联网搜索，同一轮的下一次模型请求就不会包含 `web_search`。重新开启后，下一次请求会恢复它。这些设置变化无需重启。即使模型按旧请求调用了已关闭的工具，程序也会在执行前再次检查并拦截。
+
+### 全部工具
 
 | 领域 | 工具 |
 |---|---|
@@ -260,7 +288,7 @@ flowchart LR
 | 日历 / 提醒事项 | `add_calendar_event` · `add_apple_reminder` · `undo_apple_item` |
 | 邮件 | `read_email` · `draft_email_reply` · `send_email_draft` · `discard_email_draft` |
 | 记忆 | `remember` · `recall` · `update_memory` · `forget_memory` |
-| 设置与学习 | `change_setting` · `note_correction` · `settle_rule_proposal` |
+| 设置与学习 | `change_setting` · `update_location` · `note_correction` · `settle_rule_proposal` |
 | 人设与关系 | `note_about_self` · `withdraw_impression` · `make_pact` · `settle_pact` |
 | 录音 | `name_voice` · `drop_heard` |
 | 信息与执行 | `web_search` · `run_python` · `run_shell` · `mcp_call` |
@@ -283,7 +311,9 @@ flowchart LR
 | `ALF_ASR_MODEL` / `ALF_ASR_LANGUAGE` | Whisper 模型与语言 |
 | `ALF_DATA_DIR` | 数据目录（默认 `data/`） |
 
-**立即生效**的偏好存在数据库里（[alf/prefs.py](alf/prefs.py)），在设置页修改，或通过 `PATCH /api/prefs`；其中一部分在聊天里说一句就能改（"别发表情了""晚上十一点以后别找我"），改动会附 `⚙️` 回执。人设在记忆页修改，或放一份 `data/prompts/persona.md` 覆盖默认。
+**立即生效**的偏好存在数据库与提示词文档里（[alf/prefs.py](alf/prefs.py)）：
+- **所在地与时区**独立存放在 [alf/prompts/location.md](alf/prompts/location.md)（用户更新后自动写入 `data/prompts/location.md`），包含 `时区`、`所在地`、`假期地区`、`备注` 四节。你可以直接编辑该 Markdown 文档、在设置页「所在地与时区」修改，或在聊天里直接说"我到东京了"（触发 `update_location`，附 `📍` 回执）——所有当前钟点、提醒与日历时区、早报、节假日和联网搜天气的所在城市都会立即按新地方生效，无需重启。
+- 其余偏好可在设置页修改或通过 `PATCH /api/prefs` 更新；其中一部分在聊天里说一句就能改（"别发表情了""晚上十一点以后别找我"），改动会附 `⚙️` 回执。人设在记忆页修改，或放一份 `data/prompts/persona.md` 覆盖默认。
 
 ---
 
@@ -330,6 +360,8 @@ tail -f data/alf.log                                 # 实时日志
 ```bash
 uv run pytest                                # 全量测试：不需要任何 key，不出本机
 uv run pytest tests/test_architecture.py     # 只跑分层依赖校验
+uv run pytest tests/test_tool_registry.py    # 工具注册、动态更新和执行拦截
+uv run pytest tests/test_memory_continuity.py  # 记忆变化、共同经历、回执和摘要
 uv run python -m evals.run timeparse         # 时间解析评测（确定性、免费）
 uv run python -m evals.run guards --reps 2   # 守门评测（调 Jev）
 uv run python -m evals.run retrieval         # 检索评测（本机）
@@ -342,7 +374,7 @@ uv run python -m evals.voice --reps 2        # 整条对话链路评测
 
 | 想加 | 怎么做 |
 |---|---|
-| 一个对话工具 | 在 `alf/tools/registry.py` 加定义，在对应领域模块写处理器 `def tool(ctx, args, now, turn, episode, changes) -> dict`，登记到 `alf/tools/__init__.py`；有写操作就先过 `guards.py` 的守门并处理 `guard_unavailable_reply` |
+| 一个对话工具 | 在对应领域模块写处理器 `def tool(ctx, args, now, turn, episode, changes) -> dict`，在 `alf/tools/registry.py` 的 `CATALOG` 里用 `_tool(...)` 注册一次。动态字段传入生成函数，可用性检查传给 `available`。写操作仍需核对用户意图 |
 | 一个周期任务 | 见上文 [心跳](#心跳没人说话时做什么) |
 | 一个信息来源 | 照 [email_imap.py](alf/connectors/email_imap.py) 实现 `fetch_new(cursor)`，在 `alf/connectors/__init__.py` 的 `build()` 登记；或直接配置第三方 MCP 服务器（`mcp.servers` 偏好） |
 | 一个消息渠道 | 继承 [channels/base.py](alf/channels/base.py) 的 `BaseChannel`，在 `runtime/server.py` 装配进 `ChannelRouter` |

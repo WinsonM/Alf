@@ -7,6 +7,7 @@ import uuid
 from datetime import datetime, timedelta
 from typing import Callable
 
+from alf import prefs
 from alf.agenda import place, timeparse
 from alf.agenda.reminders import Reminder, Reminders, duration, format_reminders
 from alf.config import Settings
@@ -49,7 +50,9 @@ class Agent:
         """与 ChatAgent 对齐的停机空操作钩子。"""
 
     def handle(self, turn: Turn, on_reply: Callable[[Reply], None] | None = None) -> Reply:
-        now = self.clock()
+        active_zone = prefs.active_tz(self.cfg, prefs.load(self.conn, self.cfg))
+        now = self.clock().astimezone(active_zone)
+        self.reminders.tz = active_zone
         ts = int(now.timestamp())
         episode = timeline.log_turn(self.conn, self.session_id, "user", turn, ts)
         try:

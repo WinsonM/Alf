@@ -47,11 +47,11 @@ def test_facts_learned_in_the_background_need_a_quote_from_what_he_said(make_cha
         {"text": "对花生过敏", "category": "health", "quote": "我对花生过敏"},
         {"text": "不能吃坚果类零食", "category": "health", "quote": "不能吃坚果"},      # 推断出来的，原话里没有
         {"text": "女朋友叫小雨", "category": "relationship"},                         # 没给出处
-        {"text": "9月23日要去看牙医", "category": "other", "quote": "9月23日要去看牙医"}]}])   # 出处在"明天"换成日期之后的那句话里
+        {"text": "9月23日要去看牙医", "category": "other", "quote": "明天要去看牙医"}]}])   # 出处直接对照用户原始文本
     agent = make_chat(fake)
     agent.handle(Turn("我对花生过敏，另外我女朋友叫小雨，明天要去看牙医"))
     stored = {f.text: f.quote for f in agent.memory.current()}
-    assert stored == {"对花生过敏": "我对花生过敏", "9月23日要去看牙医": "9月23日要去看牙医"}
+    assert stored == {"对花生过敏": "我对花生过敏", "9月23日要去看牙医": "明天要去看牙医"}
 
 
 def test_remember_keeps_a_quote_only_when_it_checks_out(make_chat):
@@ -176,7 +176,7 @@ def test_the_days_conversation_is_turned_into_moments_that_cite_what_he_said(con
     say(conn, "就是腿快断了", 62)
     say(conn, "提醒我明天九点交作业", 90)
     fake = FakeLLM(facts=[{"moments": [
-        {"text": "今天去蓝山徒步，风景很好，腿快断了", "from": [1, 2]},
+        {"text": "9月22日去蓝山徒步，风景很好，腿快断了", "from": [1, 2]},
         {"text": "作业写得很顺利", "from": []},                  # 说不出出自哪句话
         {"text": "和 leo 吃了饭", "from": [9]},                  # 编号不存在
         {"text": "x" * 201, "from": [1]}, "乱七八糟"]}])

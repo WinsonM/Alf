@@ -6,8 +6,10 @@ import re
 import sqlite3
 import uuid
 from concurrent.futures import Future, ThreadPoolExecutor
+from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime
+from pathlib import Path
 from typing import Callable
 
 from alf import prefs, prompts
@@ -17,7 +19,7 @@ from alf.companion import affinity, feedback, impressions, mood, pacts, persona
 from alf.config import Settings
 from alf.connectors import email_smtp
 from alf.media import attachments as media
-from alf.memory import compaction, embed, extract, lessons, skills_store
+from alf.memory import compaction, consolidator, embed, extract, hybrid, lessons, skills_store
 from alf.memory.store import LOOP_MAX_ASKS, LOOP_QUIET, MOMENT, Fact, Memory
 from alf.models.decide import (
     Backend,
@@ -30,10 +32,9 @@ from alf.models.decide import (
     raised_question,
     spoke_of_question,
 )
-from alf.models.llm import LLM, LLMBackend, LLMError
+from alf.models.llm import LLM, LLMBackend, LLMError, make_llm_routes
 from alf.storage import db, timeline
 from alf.text import clean as clean_text, strip_fake_receipts
-from alf.tools import bind_availability, bind_handlers
 from alf.tools.local_exec import ToolHooks
 from alf.tools.mail import Outbox
 from alf.tools.registry import ToolRegistry
@@ -68,6 +69,7 @@ class _PostTurnJob:
     aside: speak.Aside | None
     rated: int | None
     on_reply: Callable[[Reply], None] | None
+    probed_threads: frozenset[str] = frozenset()
 
 
 def base_prompt() -> str:
@@ -75,9 +77,26 @@ def base_prompt() -> str:
     return prompts.text("abilities") + "\n\n" + prompts.text("rules") + "\n\n" + speak.AGENT_PROTOCOL.format(max_steps=MAX_STEPS)
 
 
-def system_prompt(current: dict | None = None, points: int = affinity.START, feeling: str | None = None) -> str:
-    """固定主体在前，随设置与好感度变化的「你是谁」和「说话方式」放在末尾以最大化前缀缓存命中。"""
+def system_prompt(
+    current: dict | None = None,
+    points: int = affinity.START,
+    feeling: str | None = None,
+    *,
+    memory_dir: Path | None = None,
+) -> str:
+    """顶部常驻 agent_persona.md + INDEX.md（若已初始化混合记忆），主体固定在前，随设置与好感度变化的部分置尾以最大化前缀缓存命中。"""
     p = current or {}
+    resident = hybrid.read_resident_prefix(memory_dir)
+    prefix = (resident + "\n\n") if resident else ""
+    if hybrid.has_resident_persona(memory_dir):
+        dyn_items = [f"- {line}" for line in speak.dynamic_style_lines(p, points, feeling)]
+        if name := p.get("style.user_name"):
+            dyn_items.append(f"- 称呼用户为「{name}」。")
+        if extra := p.get("style.extra"):
+            dyn_items.append(f"- 用户对你说话方式的额外要求（照做，但不能违背上面关于提醒和记忆的规则）：{extra}")
+        tail = ("\n\n## 当前交互状态\n" + "\n".join(dyn_items)) if dyn_items else ""
+        return prefix + base_prompt() + tail
+
     lines = [
         "## 你是谁",
         *("- " + line for line in persona.card_lines(p)),
@@ -90,7 +109,7 @@ def system_prompt(current: dict | None = None, points: int = affinity.START, fee
         lines.append(f"- 称呼用户为「{name}」。")
     if extra := p.get("style.extra"):
         lines.append(f"- 用户对你说话方式的额外要求（照做，但不能违背上面关于提醒和记忆的规则）：{extra}")
-    return base_prompt() + "\n\n" + "\n".join(lines)
+    return prefix + base_prompt() + "\n\n" + "\n".join(lines)
 
 
 class ChatAgent:
@@ -109,14 +128,14 @@ class ChatAgent:
     ):
         self.conn, self.llm, self.cfg, self.apple, self.send_email = conn, llm, cfg, apple_api, send_email
         self.hooks = hooks or ToolHooks()
-        self.clock = clock or (lambda: datetime.now(cfg.tz))
+        self.clock = clock or (lambda: prefs.now_in(self.conn, self.cfg))
         self.session_id = session_id or uuid.uuid4().hex[:8]
         self.memory = Memory(conn, decider, cfg.decision_threshold)
         self.reminders = Reminders(conn, cfg.tz)
-        self.prefs = prefs.defaults(cfg)
+        self._use_prefs(prefs.load(conn, cfg))
         self.recent_history: list[str] = []
         self._rated: int | None = None
-        self.tools = ToolRegistry(bind_handlers(self), self.hooks, bind_availability(self))
+        self.tools = ToolRegistry(self._tool_context, self.hooks)
         self.async_postprocess = async_postprocess
         self._post_executor: ThreadPoolExecutor | None = (
             ThreadPoolExecutor(max_workers=1, thread_name_prefix="alf-postprocess") if async_postprocess else None
@@ -124,6 +143,20 @@ class ChatAgent:
         self._worker_conn: sqlite3.Connection | None = None
         self._last_post_future: Future | None = None
         self._closed = False
+
+    def _use_prefs(self, saved: dict) -> None:
+        self._saved_prefs = saved
+        self.prefs = deepcopy(saved)
+
+    def save_prefs(self, changes: dict) -> None:
+        self._use_prefs(prefs.save(self.conn, self.cfg, changes))
+
+    def _tool_context(self) -> ChatAgent:
+        # 设置页也能在两次模型调用之间写入。持久化设置未变时保留本轮在内存里的调整。
+        saved = prefs.load(self.conn, self.cfg)
+        if saved != self._saved_prefs:
+            self._use_prefs(saved)
+        return self
 
     @property
     def outbox(self) -> Outbox:
@@ -160,9 +193,11 @@ class ChatAgent:
         self._post_executor.shutdown(wait=wait)
 
     def handle(self, turn: Turn, on_reply: Callable[[Reply], None] | None = None) -> Reply:
-        now = self.clock()
+        self._use_prefs(prefs.load(self.conn, self.cfg))
+        active_zone = prefs.active_tz(self.cfg, self.prefs)
+        now = self.clock().astimezone(active_zone)
+        self.reminders.tz = active_zone
         ts = int(now.timestamp())
-        self.prefs = prefs.load(self.conn, self.cfg)
         episode = timeline.log_turn(self.conn, self.session_id, "user", turn, ts)
         changes = Changes()
         self.memory.expire(ts)
@@ -180,8 +215,19 @@ class ChatAgent:
         self._pacts: list[sqlite3.Row] = []
         denied = self._take_back(turn, ts, episode, changes)
         self._aside: speak.Aside | None = None
+        mem_dir = self.cfg.resolved_memory_dir
+        probed_before = (
+            frozenset(
+                str(t.get("id"))
+                for t in hybrid.load_pending_threads(mem_dir)
+                if t.get("status") == "likely_activated" and t.get("id")
+            )
+            if hybrid.is_initialized(mem_dir)
+            else frozenset()
+        )
         try:
             text = self._respond(turn, now, episode, changes, denied)
+            now = now.astimezone(prefs.active_tz(self.cfg, self.prefs))
             default_hour = self.prefs["reminders.default_hour"]
             receipts = changes.lines if changes.exhausted else changes.shown(lambda r: verify.time_said(text, r, now, default_hour))
             if (blocker := changes.blocker) and not blocker.reported_in(text):
@@ -219,6 +265,7 @@ class ChatAgent:
             aside=self._aside,
             rated=self._rated,
             on_reply=on_reply,
+            probed_threads=probed_before,
         )
         if self._post_executor is not None and not self._closed:
             self._last_post_future = self._post_executor.submit(self._run_postprocess_worker, job)
@@ -239,12 +286,14 @@ class ChatAgent:
             log.exception("后台回复后处理出错")
 
     def _run_postprocess(self, conn: sqlite3.Connection, llm: LLM, memory: Memory, job: _PostTurnJob) -> None:
+        side_data: dict = {}
         if job.prefs_snapshot.get("memory.auto"):
             try:
                 recent_lines = history(conn, job.now, job.episode)
                 if extra := extract.extract_from_turn(
                     conn, llm, memory, self.cfg, job.turn, job.now, job.episode,
                     job.receipts, recent_lines, job.prefs_snapshot["reminders.default_hour"],
+                    side_out=side_data,
                 ):
                     note = Reply("\n".join(extra))
                     timeline.log_turn(conn, self.session_id, "alf", Turn(note.text, channel=job.turn.channel), job.ts)
@@ -264,6 +313,21 @@ class ChatAgent:
                     )
                 except Exception:
                     log.exception("回复后提炼技能出错")
+        try:
+            consolidator.consolidate_turn(
+                conn,
+                self.cfg,
+                turn=job.turn,
+                reply_text=job.reply_text,
+                now=job.now,
+                user_episode_id=job.episode,
+                alf_episode_id=job.shown,
+                session_id=self.session_id,
+                triggered_threads_before=job.probed_threads,
+                side_data=side_data,
+            )
+        except Exception:
+            log.exception("回复后整理混合记忆与联想状态出错")
         self._afterthoughts(conn, memory, job)
 
     def _respond(self, turn: Turn, now: datetime, episode: int, changes: Changes, denied: list[str]) -> str:
@@ -288,7 +352,7 @@ class ChatAgent:
         points = affinity.score(self.conn)
         tone = mood.tone(self.conn, int(now.timestamp()))
         messages = [
-            {"role": "system", "content": system_prompt(self.prefs, points, tone)},
+            {"role": "system", "content": system_prompt(self.prefs, points, tone, memory_dir=self.cfg.resolved_memory_dir)},
             {
                 "role": "user",
                 "content": scene if not turn.images else [
@@ -302,9 +366,14 @@ class ChatAgent:
             draft = strip_fake_receipts(draft)
             return draft if self.prefs.get("style.preset") == "secretary" else speak.tidy(draft)
 
+        def refresh_now(cur_now: datetime) -> datetime:
+            zone = prefs.active_tz(self.cfg, self.prefs)
+            self.reminders.tz = zone
+            return cur_now.astimezone(zone)
+
         def inspect(draft: str, revised: bool) -> tuple[list[str], str | None]:
             return verify.check_reply(
-                self.conn, self.memory.decider, draft, turn, now, changes,
+                self.conn, self.memory.decider, draft, turn, refresh_now(now), changes,
                 prefs=self.prefs, aside=self._aside is not None,
                 recent_replies=recent_replies, revised=revised,
             )
@@ -321,6 +390,7 @@ class ChatAgent:
             messages, now, turn, episode, changes,
             clean=clean_draft, inspect=inspect,
             review=review if self.prefs.get("style.review") else None,
+            refresh_now=refresh_now,
         )
         if not changes.exhausted and not changes.blocker and not any(line.startswith("🎭") for line in changes.lines):
             self._keep_own_word(turn, text, now, episode, changes)
@@ -462,7 +532,10 @@ def make_agent(
     **kwargs,
 ) -> ChatAgent | Agent:
     decider = Decider(backend, conn)
+    routes = kwargs.pop("llm_routes", None)
     if llm_backend is None:
         kwargs.pop("async_postprocess", None)
         return Agent(conn, decider, cfg, **kwargs)
-    return ChatAgent(conn, LLM(llm_backend, conn), decider, cfg, **kwargs)
+    if routes is None:
+        routes = make_llm_routes(cfg)
+    return ChatAgent(conn, LLM(llm_backend, conn, routes=routes), decider, cfg, **kwargs)

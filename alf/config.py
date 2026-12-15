@@ -5,9 +5,39 @@ import os
 from dataclasses import dataclass, field
 from datetime import time
 from pathlib import Path
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from alf.text import clean
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def _initial_tz(data_dir: Path) -> ZoneInfo:
+    """启动时读取初始时区：优先 <data_dir>/prompts/location.md 或 ALF_TZ，回退至内置 location.md。"""
+    for candidate in (data_dir / "prompts" / "location.md", ROOT / "alf" / "prompts" / "location.md"):
+        if not candidate.is_file():
+            continue
+        if candidate.parent.parent == ROOT / "alf" and os.getenv("ALF_TZ"):
+            break
+        try:
+            lines = candidate.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            continue
+        in_tz = False
+        for raw in lines:
+            s = raw.strip()
+            if s.startswith("## "):
+                in_tz = s[3:].strip() == "时区"
+                continue
+            if in_tz and s and not s.startswith("<!--"):
+                try:
+                    return ZoneInfo(clean(s))
+                except (ZoneInfoNotFoundError, KeyError, ValueError):
+                    break
+    try:
+        return ZoneInfo(os.getenv("ALF_TZ", "Australia/Sydney"))
+    except (ZoneInfoNotFoundError, KeyError, ValueError):
+        return ZoneInfo("Australia/Sydney")
 
 
 def env_file() -> Path:
@@ -82,6 +112,7 @@ class LLMConfig:
     timeout: float = 40.0
     provider: str = "deepseek"
     extra_headers: tuple[tuple[str, str], ...] = field(default=(), repr=False)
+    thinking: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -118,9 +149,19 @@ class Settings:
     email: EmailConfig | None = None
     emails: tuple[EmailConfig, ...] = ()
     llm: LLMConfig | None = None
+    extract_llm: LLMConfig | None = None
     imessage: IMessageConfig | None = None
     telegram: TelegramConfig | None = None
     digest_at: time | None = None
+    memory_dir: Path | None = None
+
+    @property
+    def resolved_memory_dir(self) -> Path:
+        if self.memory_dir is not None:
+            return self.memory_dir
+        if env := os.getenv("ALF_MEMORY_DIR", "").strip():
+            return Path(env).expanduser()
+        return self.db_path.parent / "memory"
 
     @property
     def mailboxes(self) -> tuple[EmailConfig, ...]:
@@ -218,6 +259,39 @@ def _llm() -> LLMConfig | None:
     )
 
 
+def _extract_llm(primary: LLMConfig | None) -> LLMConfig | None:
+    """可选的后台记忆抽取专用模型配置（如 deepseek-reasoner）：未配置 ALF_EXTRACT_MODEL 时返回 None，保持默认行为。"""
+    model = (os.getenv("ALF_EXTRACT_MODEL") or os.getenv("ALF_LLM_EXTRACT_MODEL") or "").strip()
+    if not model:
+        return None
+    provider = (os.getenv("ALF_EXTRACT_PROVIDER") or (primary.provider if primary else "deepseek")).strip().lower()
+    raw_thinking = os.getenv("ALF_EXTRACT_THINKING")
+    thinking = None if raw_thinking is None else (raw_thinking.strip().lower() not in ("0", "false", "no", "off"))
+    timeout = float(os.getenv("ALF_EXTRACT_TIMEOUT", "90"))
+    if provider == "ollama":
+        base = os.getenv("ALF_EXTRACT_BASE_URL") or (primary.base_url if primary and primary.provider == "ollama" else "http://127.0.0.1:11434/v1")
+        return LLMConfig(
+            api_key=os.getenv("ALF_EXTRACT_API_KEY", ""),
+            base_url=base.rstrip("/"),
+            model=model,
+            timeout=timeout,
+            provider="ollama",
+            thinking=thinking,
+        )
+    if provider == "anthropic":
+        key = os.getenv("ALF_EXTRACT_API_KEY") or (primary.api_key if primary and primary.provider == "anthropic" else os.getenv("ANTHROPIC_API_KEY") or os.getenv("ALF_LLM_API_KEY"))
+        if not key:
+            return None
+        base = os.getenv("ALF_EXTRACT_BASE_URL") or (primary.base_url if primary and primary.provider == "anthropic" else os.getenv("ANTHROPIC_BASE_URL", "https://api.anthropic.com"))
+        return LLMConfig(api_key=key, base_url=base.rstrip("/"), model=model, timeout=timeout, provider="anthropic", thinking=thinking)
+    key = os.getenv("ALF_EXTRACT_API_KEY") or (primary.api_key if primary else None) or os.getenv("ALF_LLM_API_KEY") or os.getenv("DEEPSEEK_API_KEY")
+    if not key:
+        return None
+    default_url = "https://api.deepseek.com" if provider == "deepseek" else "https://api.openai.com/v1"
+    base = os.getenv("ALF_EXTRACT_BASE_URL") or (primary.base_url if primary and primary.provider == provider else None) or os.getenv("DEEPSEEK_BASE_URL") or default_url
+    return LLMConfig(api_key=key, base_url=base.rstrip("/"), model=model, timeout=timeout, provider=provider, thinking=thinking)
+
+
 def _imessage() -> IMessageConfig | None:
     owners = tuple(h for h in (normalize_handle(x) for x in os.getenv("ALF_IMESSAGE_OWNER", "").split(",")) if h)
     if not owners:
@@ -236,10 +310,13 @@ def _telegram() -> TelegramConfig | None:
 
 def settings() -> Settings:
     data = Path(os.getenv("ALF_DATA_DIR", ROOT / "data"))
+    mem_env = os.getenv("ALF_MEMORY_DIR", "").strip()
+    primary_llm = _llm()
     return Settings(
-        tz=ZoneInfo(os.getenv("ALF_TZ", "Australia/Sydney")),
+        tz=_initial_tz(data),
         db_path=data / "alf.db",
         attachment_dir=data / "attachments",
+        memory_dir=Path(mem_env).expanduser() if mem_env else data / "memory",
         decision_threshold=float(os.getenv("ALF_DECISION_THRESHOLD", "0.6")),
         fact_side_threshold=float(os.getenv("ALF_FACT_SIDE_THRESHOLD", "0.8")),
         default_hour=int(os.getenv("ALF_DEFAULT_HOUR", "9")),
@@ -252,7 +329,8 @@ def settings() -> Settings:
         briefing_at=_hhmm(os.getenv("ALF_BRIEFING_AT", "08:00")),
         email=_email(),
         emails=_emails(),
-        llm=_llm(),
+        llm=primary_llm,
+        extract_llm=_extract_llm(primary_llm),
         imessage=_imessage(),
         telegram=_telegram(),
         digest_at=_hhmm(os.getenv("ALF_DIGEST_AT", "21:30")),

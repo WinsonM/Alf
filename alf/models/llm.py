@@ -12,7 +12,7 @@ from typing import Any, Protocol
 
 import httpx
 
-from alf.config import LLMConfig
+from alf.config import LLMConfig, Settings
 
 RETRYABLE = {408, 429, 500, 503, 504}
 RETRY_WAITS = (1.0, 3.0)
@@ -118,15 +118,21 @@ def _post_with_retry(
     raise LLMError(last)
 
 
+def is_reasoning_model(model: str) -> bool:
+    """识别原生推理/思考模型（如 deepseek-reasoner、o1/o3/o4、qwq、*-r1），避免对其强制关闭 thinking。"""
+    m = (model or "").strip().lower()
+    return "reasoner" in m or m.startswith(("o1", "o3", "o4", "qwq")) or "-r1" in m or m.endswith("/r1")
+
+
 class OpenAICompatBackend:
     """通用 OpenAI Chat Completions 兼容适配器。"""
 
     def __init__(self, cfg: LLMConfig, client: httpx.Client | None = None, sleep=time.sleep,
-                 *, disable_thinking: bool = False):
+                 *, disable_thinking: bool = False, thinking_mode: str | None = None):
         self.name = getattr(cfg, "provider", None) or "openai_compat"
         self.model = cfg.model
         self._provider = self.name
-        self._disable_thinking = disable_thinking
+        self._thinking_mode = thinking_mode if thinking_mode is not None else ("disabled" if disable_thinking else None)
         self._url = f"{cfg.base_url.rstrip('/')}/chat/completions"
         headers = dict(getattr(cfg, "extra_headers", ()) or ())
         if cfg.api_key:
@@ -150,8 +156,8 @@ class OpenAICompatBackend:
         presence_penalty: float | None = None,
     ) -> LLMReply:
         body: dict[str, Any] = {"model": self.model, "messages": messages, "max_tokens": max_tokens, "stream": False}
-        if self._disable_thinking:
-            body["thinking"] = {"type": "disabled"}
+        if self._thinking_mode is not None:
+            body["thinking"] = {"type": self._thinking_mode}
         if tools:
             body["tools"] = tools
         if json_mode:
@@ -195,12 +201,20 @@ class OpenAICompatBackend:
 
 
 class DeepSeek(OpenAICompatBackend):
-    """DeepSeek 适配器（默认关闭思考模式）。"""
+    """DeepSeek 适配器（常规对话默认关闭思考模式；deepseek-reasoner 或显式开启 thinking 时保留思考能力）。"""
 
     name = "deepseek"
 
     def __init__(self, cfg: LLMConfig, client: httpx.Client | None = None, sleep=time.sleep):
-        super().__init__(cfg, client=client, sleep=sleep, disable_thinking=True)
+        explicit = getattr(cfg, "thinking", None)
+        reasoner = is_reasoning_model(cfg.model)
+        if explicit is True:
+            mode = None if reasoner else "enabled"
+        elif explicit is False:
+            mode = "disabled"
+        else:
+            mode = None if reasoner else "disabled"
+        super().__init__(cfg, client=client, sleep=sleep, thinking_mode=mode)
         self.name = "deepseek"
         self._provider = "deepseek"
 
@@ -383,8 +397,17 @@ def make_llm_backend(cfg: LLMConfig, client: httpx.Client | None = None, sleep=t
     return OpenAICompatBackend(cfg, client=client, sleep=sleep, disable_thinking=False)
 
 
+def make_llm_routes(cfg: Settings, client: httpx.Client | None = None, sleep=time.sleep) -> dict[str, LLMBackend]:
+    """根据 Settings 构建按 purpose / role 路由的辅助模型字典（如 memory.extract 独立推理模型）。"""
+    routes: dict[str, LLMBackend] = {}
+    extract_cfg = getattr(cfg, "extract_llm", None)
+    if extract_cfg is not None:
+        routes["memory.extract"] = make_llm_backend(extract_cfg, client=client, sleep=sleep)
+    return routes
+
+
 class LLM:
-    """把后端和一个数据库连接绑在一起：每次调用都记一行 model_calls，支持按角色路由。"""
+    """把后端和一个数据库连接绑在一起：每次调用都记一行 model_calls，支持按 purpose 或角色路由。"""
 
     def __init__(self, backend: LLMBackend, conn: sqlite3.Connection,
                  routes: dict[str, LLMBackend] | None = None):
@@ -395,6 +418,8 @@ class LLM:
     def _backend_for(self, purpose: str) -> LLMBackend:
         if not self.routes:
             return self.backend
+        if purpose in self.routes:
+            return self.routes[purpose]
         role = PURPOSE_ROLES.get(purpose)
         return self.routes[role] if role and role in self.routes else self.backend
 

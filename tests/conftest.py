@@ -170,6 +170,7 @@ class FakeApple:
 def never_touch_the_real_env_file(tmp_path, monkeypatch):
     """服务会读写 .env。测试里一律指到临时目录，绝不碰项目里那份带着真实 key 的文件。"""
     monkeypatch.setenv("ALF_ENV_FILE", str(tmp_path / ".env"))
+    monkeypatch.delenv("ALF_MEMORY_DIR", raising=False)
 
 
 @pytest.fixture(autouse=True)

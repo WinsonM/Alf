@@ -4,11 +4,11 @@ from __future__ import annotations
 import re
 from datetime import datetime
 
-from alf import prefs
+from alf import prefs, prompts
 from alf.agenda import timeparse
 from alf.companion import persona
 from alf.connectors import sender_name
-from alf.memory import lessons
+from alf.memory import hybrid, lessons
 from alf.memory.store import FEEDBACK, was_said
 from alf.text import clean
 from alf.types import Changes, Turn
@@ -46,14 +46,101 @@ def change_setting(ctx: ToolContext, args: dict, now: datetime, turn: Turn, epis
             return unavailable
         return {"error": f"用户这句话看起来不是要改「{label}」，没有改",
                 "hint": "他只是说今天、这一次，或者只是在问，就不要改设置。真要改，先问他一句，他答应了再改"}
-    prefs.save(ctx.conn, ctx.cfg, {key: value})
-    ctx.prefs = prefs.load(ctx.conn, ctx.cfg)
+    ctx.save_prefs({key: value})
+    if key in prompts.LOCATION_PARTS:
+        ctx.reminders.tz = prefs.active_tz(ctx.cfg, ctx.prefs)
+    mem_dir = ctx.cfg.resolved_memory_dir
+    if hybrid.is_initialized(mem_dir):
+        if key in ("style.preset", "style.emoji"):
+            hybrid.refresh_agent_persona_from_db(ctx.conn, ctx.cfg, mem_dir)
+        elif key in ("style.user_name", "style.extra", *prompts.LOCATION_PARTS):
+            hybrid.refresh_index_from_db(ctx.conn, ctx.cfg, mem_dir)
     quote = clean(args.get("quote"))
     lessons.log_setting(ctx.conn, key, old, value, quote if was_said(quote, *spoken_lines(ctx, turn)) else turn.text,
                         episode, int(now.timestamp()))
     changes.note(f"⚙️ 设置改了——{change}")
     return {"ok": True, "setting": label, "was": prefs.show(key, old), "now": prefs.show(key, value),
             "note": "已经生效。回执写明了改动，你应一句就行；想改回去他说一声就可以。"}
+
+
+def update_location(ctx: ToolContext, args: dict, now: datetime, turn: Turn, episode: int, changes: Changes) -> dict:
+    place_raw = clean(args.get("place"), prompts.LOCATION_PLACE_CHARS)
+    tz_raw = clean(args.get("timezone"), 60)
+    holidays_raw = clean(args.get("holidays"), prompts.LOCATION_HOLIDAYS_CHARS) if "holidays" in args and args.get("holidays") is not None else None
+    notes_raw = clean(args.get("notes"), prompts.LOCATION_NOTES_CHARS) if "notes" in args and args.get("notes") is not None else None
+    if not place_raw and not tz_raw:
+        return {"error": "没说到了哪里或哪个时区", "hint": "place 填城市或地点名（如「东京」「上海」），或 timezone 填 IANA 时区（如 Asia/Tokyo）"}
+
+    inferred_tz, inferred_place, inferred_holidays = prompts.infer_place_meta(place_raw or tz_raw)
+    tz_key = prompts.resolve_timezone(tz_raw) if tz_raw else inferred_tz
+    if not tz_key:
+        return {
+            "error": f"没认出「{tz_raw or place_raw}」对应的标准时区，暂时没有改",
+            "hint": "请把对应的 IANA 时区一起填进 timezone（比如 Asia/Tokyo、Europe/London、America/New_York）再调用一次",
+        }
+
+    new_place = place_raw or inferred_place or ctx.prefs.get("location.place", "")
+    old_tz = ctx.prefs.get("location.tz", ctx.cfg.tz.key)
+    old_place = ctx.prefs.get("location.place", "")
+    new_holidays = holidays_raw if holidays_raw is not None else (
+        inferred_holidays if (inferred_holidays and tz_key != old_tz) else ctx.prefs.get("location.holidays", "")
+    )
+    new_notes = notes_raw if notes_raw is not None else (
+        "" if new_place != old_place else ctx.prefs.get("location.notes", "")
+    )
+
+    if tz_key == old_tz and new_place == old_place and new_holidays == ctx.prefs.get("location.holidays", "") and new_notes == ctx.prefs.get("location.notes", ""):
+        changes.already.append("所在地与时区")
+        local_now = now.astimezone(prefs.active_tz(ctx.cfg, ctx.prefs))
+        return {
+            "ok": True,
+            "changed": False,
+            "place": new_place,
+            "timezone": tz_key,
+            "local_now": f"{local_now:%Y-%m-%d %H:%M}",
+            "note": f"所在地本来就是「{new_place or tz_key}」（{tz_key}），不用改。",
+        }
+
+    desc = f"{old_place or old_tz}（{old_tz}）→ {new_place or tz_key}（{tz_key}）"
+    if not asked_for(ctx, turn, f"更新当前所在地与时区：{desc}"):
+        if unavailable := guard_unavailable_reply(ctx, f"把所在地与时区更新为「{new_place or tz_key}」"):
+            return unavailable
+        return {
+            "error": f"用户这句话看起来不是在说自己现在到了「{new_place or tz_key}」或要切换时区，没有改",
+            "hint": "他只是随口提到别的城市、或者讲以后的计划时，不要改当前所在地和时区；确实已经到了或要改时区再调用",
+        }
+
+    updates = {
+        "location.tz": tz_key,
+        "location.place": new_place,
+        "location.holidays": new_holidays,
+        "location.notes": new_notes,
+    }
+    ctx.save_prefs(updates)
+    new_zone = prefs.active_tz(ctx.cfg, ctx.prefs)
+    ctx.reminders.tz = new_zone
+    if hybrid.is_initialized(ctx.cfg.resolved_memory_dir):
+        hybrid.refresh_index_from_db(ctx.conn, ctx.cfg, ctx.cfg.resolved_memory_dir)
+    local_now = now.astimezone(new_zone)
+    quote = clean(args.get("quote"))
+    said_quote = quote if was_said(quote, *spoken_lines(ctx, turn)) else turn.text
+    if tz_key != old_tz:
+        lessons.log_setting(ctx.conn, "location.tz", old_tz, tz_key, said_quote, episode, int(now.timestamp()))
+    elif new_place != old_place:
+        lessons.log_setting(ctx.conn, "location.place", old_place, new_place, said_quote, episode, int(now.timestamp()))
+    doc_path = ctx.cfg.db_path.parent / "prompts" / "location.md"
+    shown_place = f"{new_place}（{tz_key}）" if new_place and new_place != tz_key else tz_key
+    changes.note(f"📍 所在地与时区已更新：{shown_place}，当地时间 {local_now:%H:%M}")
+    return {
+        "ok": True,
+        "changed": True,
+        "place": new_place,
+        "timezone": tz_key,
+        "holidays": new_holidays,
+        "local_now": f"{local_now:%Y-%m-%d %H:%M}（{local_now:%Z}）",
+        "doc": str(doc_path),
+        "note": "已写入 location.md 并立即生效：本轮接下来查天气、建提醒、加日历都会直接按这个新地点和新时区的当地时间计算。",
+    }
 
 
 def note_correction(ctx: ToolContext, args: dict, now: datetime, turn: Turn, episode: int, changes: Changes) -> dict:

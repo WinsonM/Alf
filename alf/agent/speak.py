@@ -36,6 +36,18 @@ def style_lines(current: dict | None = None, points: int = affinity.START, feeli
     return lines
 
 
+def dynamic_style_lines(current: dict | None = None, points: int = affinity.START, feeling: str | None = None) -> list[str]:
+    """混合记忆已常驻 agent_persona.md 时，末尾仅保留随每轮动态变化的好感度档位与短期气氛。"""
+    p = current or {}
+    preset = p.get("style.preset", "friend") if p.get("style.preset", "friend") in STYLES else "friend"
+    lines: list[str] = []
+    if preset == "friend":
+        lines.append(affinity.tier(points)[1])
+        if feeling:
+            lines.append(feeling)
+    return lines
+
+
 def persona_style_block(current: dict | None = None, points: int = affinity.START, feeling: str | None = None) -> str:
     """供主动搭话与早报共用的「人设底色 + 说话方式」段落，避免各模块硬编码切片提取。"""
     p = current or {}

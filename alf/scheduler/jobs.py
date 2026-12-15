@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 
 from alf import prefs, prompts
 from alf.agent.speak import persona_style_block
-from alf.agenda import followup, place, timeparse
+from alf.agenda import followup, place
 from alf.agenda.calendar_sync import calendar_alerts_job, calendar_job
 from alf.agenda.reminders import Reminder, Reminders, duration, format_reminders
 from alf.channels.notify import notify_desktop
@@ -19,7 +19,7 @@ from alf.media import heard_days, hearing, voice
 from alf.memory import compaction, embed, lessons, retrieve
 from alf.memory.store import MOMENT, Memory, was_said
 from alf.storage.state import load_snapshot as _load_snapshot
-from alf.text import clean, json_dict
+from alf.text import chat_body, clean, json_dict
 from . import mail_jobs, proactive
 from .heartbeat import Job, JobContext
 from .mail_jobs import (
@@ -61,7 +61,7 @@ def reminder_text(r: Reminder, late: bool) -> str:
 
 
 def reminders_job(ctx: JobContext) -> str | None:
-    reminders = Reminders(ctx.conn, ctx.cfg.tz)
+    reminders = Reminders(ctx.conn, prefs.active_tz(ctx.cfg, ctx.prefs))
     fired = 0
     for r in reminders.due_for_notification(ctx.now):
         late = (ctx.now - r.notify).total_seconds() > LATE_SECONDS
@@ -80,8 +80,9 @@ def load_snapshot(ctx: JobContext) -> dict:
 
 def briefing_job(ctx: JobContext) -> str | None:
     """每天一次的早报：一段梳理（有生成式模型时）+ 今天剩下的安排。两样都没有就不出声。"""
+    tz = prefs.active_tz(ctx.cfg, ctx.prefs)
     midnight = (ctx.now + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
-    items = Reminders(ctx.conn, ctx.cfg.tz).pending(ctx.now, midnight)
+    items = Reminders(ctx.conn, tz).pending(ctx.now, midnight)
     snapshot = load_snapshot(ctx)
     note = ""
     if ctx.llm is not None:
@@ -97,7 +98,14 @@ def briefing_job(ctx: JobContext) -> str | None:
                     {
                         "role": "user",
                         "content": "\n".join(
-                            [*place.lines(ctx.now, ctx.cfg.tz), ""]
+                            [
+                                *place.lines(
+                                    ctx.now, tz,
+                                    place_name=ctx.prefs.get("location.place", ""),
+                                    notes=ctx.prefs.get("location.notes", ""),
+                                ),
+                                "",
+                            ]
                             + proactive.describe_snapshot(snapshot, ctx.now)
                             + ["[今天的提醒]"]
                             + ([f"{r.due:%H:%M} {r.title}" for r in items] or ["（没有）"])
@@ -291,8 +299,8 @@ def moments_job(ctx: JobContext) -> str | None:
     for r in spoken:
         if r["id"] in number:
             lines.append(f"{number[r['id']]}. [{datetime.fromtimestamp(r['created_at'], ctx.now.tzinfo):%H:%M}] 他：{r['text'][:300]}")
-        elif r["role"] == "alf" and lines:
-            lines.append(f"   Alf：{r['text'][:120]}")
+        elif r["role"] == "alf" and lines and (body := chat_body(r["text"])):
+            lines.append(f"   Alf：{body[:120]}")
     listing = "\n".join(lines[: 3 * MOMENTS_MAX_MESSAGES])
     data = ctx.llm.json(
         "memory.moments",
@@ -301,7 +309,7 @@ def moments_job(ctx: JobContext) -> str | None:
             {
                 "role": "user",
                 "content": (
-                    f"今天：{ctx.now.year}年{ctx.now.month}月{ctx.now.day}日\n\n"
+                    f"{place.date_header(ctx.now)}\n\n"
                     "已经记过的经历（包括今天聊天时记下的事，这些不要再写）：\n"
                     + ("\n".join(known) or "（没有）")
                     + f"\n\n他今天说的话：\n{listing}"
@@ -321,12 +329,26 @@ def moments_job(ctx: JobContext) -> str | None:
         ]
         if not text or len(text) > 200 or not cited:
             continue
-        source = rows[cited[0] - 1]
+        sources = [rows[n - 1] for n in cited]
+        ours = item.get("ours") is True
+        if ours:
+            # 同一次互动可能引用多句。聊天时已记过就不再建一条，忘掉的也不重新归纳。
+            existing = ctx.conn.execute(
+                "SELECT 1 FROM facts WHERE category=? AND ours=1"
+                f" AND source_episode IN ({','.join('?' for _ in sources)}) LIMIT 1",
+                (MOMENT, *(r["id"] for r in sources)),
+            ).fetchone()
+            if existing:
+                continue
+        quote = clean(item.get("quote"), 120)
+        source = next((r for r in sources if quote and quote in clean(r["text"])), sources[0])
+        if not quote or quote not in clean(source["text"]):
+            quote = clean(source["text"], 120)
         feeling = clean(item.get("feeling"), 40)
-        felt = feeling if was_said(feeling, *(rows[n - 1]["text"] for n in cited)) else None
+        felt = feeling if was_said(feeling, *(r["text"] for r in sources)) else None
         result = memory.write(
-            timeparse.absolutize(text, ctx.now), MOMENT, now=ts, episode_id=source["id"],
-            quote=clean(source["text"], 120), ours=item.get("ours") is True,
+            text, MOMENT, now=ts, episode_id=source["id"],
+            quote=quote, ours=ours, alf_quote=item.get("alf_quote"),
             feeling=felt, importance=item.get("importance"),
         )
         added += result.status != "duplicate"

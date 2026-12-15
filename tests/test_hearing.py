@@ -438,10 +438,10 @@ def heard_group_talk(conn, cfg, tape, ears):
 
 def test_a_finished_conversation_is_turned_into_events_with_their_sources(conn, cfg, tape, ears):
     kevin, may = heard_group_talk(conn, cfg, tape, ears)
-    fake = FakeLLM(facts=[{"events": [{"text": "和 Kevin、声3 分了小组作业的工：周五交初稿", "from": [1, 2], "importance": 5},
+    fake = FakeLLM(facts=[{"events": [{"text": "和 Kevin、声3 分了小组作业的工：9月25日交初稿", "from": [1, 2], "importance": 5},
                                       {"text": "没有出处的一条", "from": [], "importance": 9},
                                       {"text": "编号对不上的一条", "from": [40]}],
-                           "promises": [{"text": "周五之前把小组作业的初稿发给组员", "from": [1]},
+                           "promises": [{"text": "9月25日之前把小组作业的初稿发给组员", "from": [1]},
                                         {"text": "写文献综述", "from": [2]}]}])                       # 这句是 Kevin 说的，不是他的承诺
     ctx = evening(conn, cfg, fake)
     assert days.days_job(ctx) == "整理了 1 场对话：记下 1 件事、1 条他答应的事"

@@ -310,8 +310,8 @@ def test_old_hunches_are_dropped_and_unconfirmed_impressions_fade(conn, cfg):
 # --- 经历 ---------------------------------------------------------------------------
 
 def test_a_moment_keeps_his_own_words_for_how_it_felt_and_whether_it_was_between_the_two(make_chat, conn):
-    fake = FakeLLM([("remember", {"text": "今天去蓝山徒步了，风景很好", "category": "moment", "feeling": "腿快断了", "importance": 6}),
-                    ("remember", {"text": "今天夸 Alf 提醒得及时，救了一命", "category": "moment", "ours": True, "feeling": "感动得想哭"})],
+    fake = FakeLLM([("remember", {"text": "9月22日去蓝山徒步了，风景很好", "category": "moment", "feeling": "腿快断了", "importance": 6}),
+                    ("remember", {"text": "9月22日夸 Alf 提醒得及时，救了一命", "category": "moment", "ours": True, "feeling": "感动得想哭"})],
                    "蓝山！腿还好吗", "在")
     agent = make_chat(fake)
     agent.handle(Turn("今天去蓝山徒步了 风景绝了 就是腿快断了。对了你早上那个提醒太及时了，救我一命"))
@@ -346,8 +346,8 @@ def test_the_nightly_pass_also_notes_what_happened_between_the_two(conn, cfg):
     say(conn, "面试感觉还行", TS + 120)
     say(conn, "先去吃饭", TS + 180)
     fake = FakeLLM(facts=[{"moments": [
-        {"text": "今天夸 Alf 的提醒及时，差点错过面试", "from": [1, 2], "ours": True, "feeling": "救我一命", "importance": 6},
-        {"text": "今天面试了，感觉还行", "from": [3], "feeling": "紧张得要死", "importance": 7}]}])
+        {"text": "9月22日夸 Alf 的提醒及时，差点错过面试", "from": [1, 2], "ours": True, "feeling": "救我一命", "importance": 6},
+        {"text": "9月22日面试了，感觉还行", "from": [3], "feeling": "紧张得要死", "importance": 7}]}])
     ctx = JobContext(conn, cfg, NOW.replace(hour=21, minute=20), Decider(Scripted(rel="unrelated"), conn), None, llm=LLM(fake, conn), prefs={})
     assert jobs.moments_job(ctx) == "归纳了 2 条经历"
     assert "1. [10:00] 他：你早上那个提醒也太及时了吧\n   Alf：好的，记着呢\n2. [10:01] 他：差点就错过面试 真的救我一命" in fake.requests[0]["messages"][1]["content"]
@@ -479,8 +479,8 @@ def test_what_a_pact_already_covers_is_not_stored_again_as_a_fact(make_chat, con
     assert not covered_by_pact("9月27日之前把简历改完了", ["📝 记下了：对花生过敏"])
     mine, _ = pacts.add(conn, "这周日之前把简历改完", "user", now=TS)
     fake = FakeLLM([("settle_pact", {"pact_id": mine["id"], "outcome": "kept"})], "可以啊",
-                   facts=[{"facts": [{"text": "这周日之前把简历改完了", "category": "study_work", "quote": "简历改完了", "until": "这周日"},
-                                     {"text": "今天去海边跑了十公里", "category": "moment", "quote": "去海边跑了十公里"}]}])
+                   facts=[{"facts": [{"text": "9月27日之前把简历改完了", "category": "study_work", "quote": "简历改完了"},
+                                     {"text": "9月22日去海边跑了十公里", "category": "moment", "quote": "去海边跑了十公里"}]}])
     make_chat(fake, judge(spoke=0.9)).handle(Turn("简历改完了！还去海边跑了十公里"))
     assert [f.text for f in memory_of(conn).current()] == ["9月22日去海边跑了十公里"]      # 约定管着的那件不再记成一条带日期的事实
 

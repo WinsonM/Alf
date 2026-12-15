@@ -13,6 +13,7 @@ from alf import connectors, prefs
 from alf.channels.imessage import CHANNEL as IMESSAGE, ChannelError
 from alf.config import MAIL_PROVIDERS, normalize_handle, read_dotenv, update_dotenv
 from alf.connectors import email_smtp
+from alf.memory import hybrid
 from alf.storage import timeline
 from alf.storage.state import load_state
 from . import doctor
@@ -50,6 +51,12 @@ def make_router(ctx: ServerContext) -> APIRouter:
         try:
             with ctx.lock:
                 saved = prefs.save(ctx.conn, ctx.cfg, changes)
+                mem_dir = ctx.cfg.resolved_memory_dir
+                if hybrid.is_initialized(mem_dir):
+                    if any(k.startswith("persona.") or k in ("style.preset", "style.emoji") for k in changes):
+                        hybrid.refresh_agent_persona_from_db(ctx.conn, ctx.cfg, mem_dir)
+                    if any(k.startswith("location.") or k in ("style.user_name", "style.extra") for k in changes):
+                        hybrid.refresh_index_from_db(ctx.conn, ctx.cfg, mem_dir)
         except ValueError as e:
             raise HTTPException(422, str(e)) from e
         if ctx.gate is not None and "hearing.intake" in changes:

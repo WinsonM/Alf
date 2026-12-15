@@ -5,13 +5,12 @@ import json
 import re
 import sqlite3
 import time
-from datetime import time as clock_time
+from datetime import datetime, time as clock_time
+from zoneinfo import ZoneInfo
 
 from alf import prompts
 from alf.config import Settings
 
-STYLE_PRESETS = ("friend", "brief", "secretary")
-LEVEL_KEYS = ("quiet", "normal", "active", "chatty")
 NEWS_TOPICS = ("科技与 AI", "财经与市场", "国内要闻", "澳洲本地")
 _HHMM = re.compile(r"([01]?\d|2[0-3]):([0-5]\d)")
 
@@ -28,11 +27,17 @@ CHAT_SETTINGS = {
     "sources.news": "新闻", "news.topics": "关心的新闻主题",
     "impressions.enabled": "对你形成印象", "search.enabled": "上网查资料",
     "hearing.enabled": "听手表录音", "hearing.keep_days": "录音的原声留几天",
+    "location.tz": "所在时区", "location.place": "当前所在城市或地点",
+    "location.holidays": "参考的公共假期地区", "location.notes": "所在地备注",
 }
 TIME_KEYS = ("briefing.at", "digest.at", "quiet.start", "quiet.end", "email.report_at")
 VALUE_LABELS = {
     "style.preset": {"friend": "像朋友", "brief": "简短直接", "secretary": "像秘书"},
     "proactive.level": {"quiet": "安静", "normal": "适中", "active": "活跃", "chatty": "很活跃"},
+}
+INTEGER_RANGES = {
+    "reminders.default_hour": (0, 23), "reminders.check_every": (5, 300), "email.every": (60, 86400),
+    "calendar.lead_minutes": (0, 240), "followup.after_minutes": (5, 720), "hearing.keep_days": (1, 90),
 }
 
 
@@ -47,6 +52,7 @@ def show(key: str, value) -> str:
 
 
 def defaults(cfg: Settings) -> dict:
+    loc = prompts.location_defaults(data_dir=cfg.db_path.parent, fallback_tz=cfg.tz.key)
     return {
         "style.preset": "friend",
         "style.user_name": "",
@@ -86,27 +92,71 @@ def defaults(cfg: Settings) -> dict:
         "hearing.keep_days": 7,
         "hearing.intake": False,
         **prompts.persona_defaults(),
+        **loc,
     }
 
 
 def load(conn: sqlite3.Connection, cfg: Settings) -> dict:
+    data_dir = cfg.db_path.parent
+    own_loc_file = (data_dir / "prompts" / "location.md").is_file()
     current = defaults(cfg)
     for row in conn.execute("SELECT key, value FROM settings"):
-        if row["key"] in current:
+        key = row["key"]
+        if key in prompts.LOCATION_PARTS and own_loc_file:
+            # 用户数据目录下已有 location.md 时，以这份 Markdown 文档为实时单一真源，直接改文件即可生效
+            continue
+        if key in current:
             try:
-                current[row["key"]] = json.loads(row["value"])
+                current[key] = json.loads(row["value"])
             except ValueError:
                 pass
     return current
 
 
+def active_tz(cfg: Settings, current: dict | None = None) -> ZoneInfo:
+    """取当前生效的时区：优先读取偏好 / location.md 中的 location.tz，回退至 cfg.tz。"""
+    raw = (current or {}).get("location.tz")
+    if raw:
+        resolved = prompts.resolve_timezone(raw)
+        if resolved:
+            return ZoneInfo(resolved)
+    loc = prompts.location_defaults(data_dir=cfg.db_path.parent, fallback_tz=cfg.tz.key)
+    return ZoneInfo(loc["location.tz"])
+
+
+def now_in(conn: sqlite3.Connection, cfg: Settings) -> datetime:
+    """按当前生效的动态时区（location.md / settings）取此刻本地时间。"""
+    return datetime.now(active_tz(cfg, load(conn, cfg)))
+
+
 def save(conn: sqlite3.Connection, cfg: Settings, changes: dict) -> dict:
     base = defaults(cfg)
+    current = load(conn, cfg)
+    merged_changes = dict(changes)
+    # 只传了城市或只传了时区时，自动联动推断配套时区 / 假期地区，保持 location.md 自洽
+    if "location.place" in merged_changes and "location.tz" not in merged_changes:
+        inferred_tz, _, inferred_hol = prompts.infer_place_meta(str(merged_changes["location.place"]))
+        if inferred_tz:
+            merged_changes["location.tz"] = inferred_tz
+            if "location.holidays" not in merged_changes and inferred_hol:
+                merged_changes["location.holidays"] = inferred_hol
+    elif "location.tz" in merged_changes and "location.place" not in merged_changes:
+        resolved_tz = prompts.resolve_timezone(merged_changes["location.tz"])
+        if resolved_tz and resolved_tz != current.get("location.tz"):
+            _, city_label, inferred_hol = prompts.infer_place_meta(resolved_tz)
+            if city_label:
+                merged_changes["location.place"] = city_label
+            if "location.holidays" not in merged_changes and inferred_hol:
+                merged_changes["location.holidays"] = inferred_hol
+
     clean = {}
-    for key, value in changes.items():
+    for key, value in merged_changes.items():
         if key not in base:
             raise ValueError(f"没有 {key} 这项设置")
         clean[key] = validate(key, value)
+    if any(k in prompts.LOCATION_PARTS for k in clean):
+        loc_values = {k: str(clean.get(k, current.get(k, base[k]))) for k in prompts.LOCATION_PARTS}
+        prompts.write_location_doc(loc_values, data_dir=cfg.db_path.parent)
     with conn:
         for key, value in clean.items():
             if key in prompts.PERSONA_PARTS and value == base[key]:
@@ -138,19 +188,24 @@ def validate(key: str, value):
             return prompts.clean_persona_part(key, value)
         except ValueError as e:
             fail(str(e))
-    if key == "style.preset":
-        if value not in STYLE_PRESETS:
-            fail("只能是 friend、brief 或 secretary")
+    if key in prompts.LOCATION_PARTS:
+        try:
+            return prompts.clean_location_part(key, value)
+        except ValueError as e:
+            fail(str(e))
+    if key in VALUE_LABELS:
+        options = list(VALUE_LABELS[key])
+        if not options:
+            fail("当前没有可选值")
+        if value not in options:
+            allowed = "、".join(options[:-1]) + " 或 " + options[-1] if len(options) > 1 else options[0]
+            fail("只能是 " + allowed)
         return value
     if key in ("style.user_name", "style.extra"):
         limit = 20 if key == "style.user_name" else 500
         if not isinstance(value, str) or len(value.strip()) > limit:
             fail(f"最多 {limit} 个字")
         return value.strip()
-    if key == "proactive.level":
-        if value not in LEVEL_KEYS:
-            fail("只能是 quiet、normal、active 或 chatty")
-        return value
     if key == "news.topics":
         if not isinstance(value, list) or any(v not in NEWS_TOPICS for v in value):
             fail("只能从 " + "、".join(NEWS_TOPICS) + " 里选")
@@ -177,10 +232,7 @@ def validate(key: str, value):
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= 1:
             fail("要在 0 和 1 之间")
         return float(value)
-    low, high = {
-        "reminders.default_hour": (0, 23), "reminders.check_every": (5, 300), "email.every": (60, 86400),
-        "calendar.lead_minutes": (0, 240), "followup.after_minutes": (5, 720), "hearing.keep_days": (1, 90),
-    }[key]
+    low, high = INTEGER_RANGES[key]
     if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
         fail(f"要在 {low} 和 {high} 之间")
     return value

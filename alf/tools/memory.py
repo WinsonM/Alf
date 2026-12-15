@@ -3,22 +3,21 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from alf.agenda import timeparse
 from alf.connectors import sender_name
 from alf.media import people
-from alf.memory import compaction, lessons, retrieve
+from alf.memory import compaction, hybrid, lessons, retrieve, transitions
 from alf.memory.store import FEEDBACK, MOMENT, TOPIC_IN_CONTEXT, Fact, same_wording, was_said
 from alf.text import clean, json_dict
 from alf.types import Changes, Turn
 from .guards import bypasses_safeguard, guard_unavailable_reply, is_target, spoken_lines
-from .shared import CHAT_CATEGORIES, ToolContext, memory_notes, until_timestamp
+from .shared import ToolContext, chat_categories, memory_notes, until_timestamp
 
 
 def remember(ctx: ToolContext, args: dict, now: datetime, turn: Turn, episode: int, changes: Changes) -> dict:
     text = clean(args["text"])
     if not text or len(text) > 200:
         return {"error": "要记的内容是空的或者太长", "hint": "一句简短的陈述，一件事一条"}
-    category = args.get("category") if args.get("category") in CHAT_CATEGORIES else "other"
+    category = args.get("category") if args.get("category") in chat_categories() else "other"
     unsure = turn.source == "voice" and (turn.asr_confidence or 0) < ctx.cfg.asr_low_confidence
     if category == FEEDBACK and bypasses_safeguard(ctx, text):
         return {
@@ -33,19 +32,38 @@ def remember(ctx: ToolContext, args: dict, now: datetime, turn: Turn, episode: i
     spoken = spoken_lines(ctx, turn)
     feeling = clean(args.get("feeling"), 40)
     res = ctx.memory.write(
-        timeparse.absolutize(text, now), category, now=int(now.timestamp()), source=turn.source,
+        text, category, now=int(now.timestamp()), source=turn.source,
         attachment_id=turn.attachment_id, episode_id=episode,
         confidence=turn.asr_confidence, needs_confirmation=unsure,
         topic=topic, slot=args.get("slot"), expires_at=expires,
         quote=quote if was_said(quote, *spoken) else None,
         follow_up=bool(args.get("follow_up")), importance=args.get("importance"),
-        scope=lessons.scope_of(args.get("scope")), ours=bool(args.get("ours")),
+        scope=lessons.scope_of(args.get("scope")), ours=args.get("ours") is True,
+        alf_quote=args.get("alf_quote"),
         feeling=feeling if was_said(feeling, *spoken) else None,
     )
     for line, show in memory_notes(res, lead="记下了", unsure=unsure):
         changes.note(line, show=show or ((turn.source == "voice" or changes.searches) and res.status != "duplicate"))
     if category == MOMENT and args.get("about") is not None:
         ctx.memory.settle(int(args["about"]))
+    mem_dir = ctx.cfg.resolved_memory_dir
+    if hybrid.is_initialized(mem_dir) and res.status != "duplicate" and not res.fact.ours:
+        target_dom = hybrid.classify_fact_target(res.fact.category, res.fact.topic, res.fact.slot, res.fact.text)
+        if target_dom == "index":
+            hybrid.refresh_index_from_db(ctx.conn, ctx.cfg, mem_dir)
+        elif target_dom != "relationships":
+            hybrid.upsert_domain_fact(
+                mem_dir,
+                target_dom,
+                fact_id=res.fact.id,
+                text=res.fact.text,
+                topic=res.fact.topic,
+                slot=res.fact.slot,
+                recorded_at=res.fact.recorded_at,
+                quote=res.fact.quote,
+                superseded_ids=[s.id for s in res.superseded],
+                tz=now.tzinfo or ctx.cfg.tz,
+            )
     result = {"ok": True, "status": res.status, "id": res.fact.id, "stored": res.fact.text}
     if res.fact.topic:
         result["topic"] = res.fact.topic
@@ -69,7 +87,7 @@ def recall(ctx: ToolContext, args: dict, now: datetime, turn: Turn, episode: int
     def day(ts: int) -> str:
         return f"{datetime.fromtimestamp(ts, tz):%Y年%-m月%-d日}"
 
-    found: dict[int, Fact] = {}
+    found: dict[int, Fact] = {f.id: f for f in ctx.memory.shared_for_query(query)}
     for name, _, _ in ctx.memory.topics():
         if same_wording(name, query) or name in query:
             found.update((f.id, f) for f in ctx.memory.in_topic(name, limit=TOPIC_IN_CONTEXT))
@@ -81,6 +99,23 @@ def recall(ctx: ToolContext, args: dict, now: datetime, turn: Turn, episode: int
     for hit in retrieve.search(ctx.conn, "chunk", query, limit=5, embedder=embedder, exclude={here["id"]} if here else frozenset()):
         c = ctx.conn.execute("SELECT text, started_at FROM chunks WHERE id = ?", (hit.ref_id,)).fetchone()
         said.append({"date": day(c["started_at"]), "he_said": c["text"][:300]})
+    mem_dir = ctx.cfg.resolved_memory_dir
+    domain_matches: list[dict] = []
+    if hybrid.is_initialized(mem_dir):
+        known_texts = {f.text for f in found.values()}
+        for dm in hybrid.search_domain_facts(mem_dir, query, limit=6):
+            if not any(kt in dm["text"] for kt in known_texts):
+                domain_matches.append(dm)
+        if len(said) < 3:
+            existing_said = {s["he_said"] for s in said}
+            for item in hybrid.search_jsonl_logs(mem_dir, query, limit=3, exclude_ids={episode}):
+                txt = str(item.get("text") or "")[:300]
+                if txt and txt not in existing_said:
+                    ts_val = int(item.get("ts") or now.timestamp())
+                    said.append({"date": day(ts_val), "he_said": txt})
+                    existing_said.add(txt)
+                    if len(said) >= 5:
+                        break
     mails = []
     for hit in retrieve.search(ctx.conn, "mail", query, limit=4, embedder=embedder):
         r = ctx.conn.execute("SELECT * FROM inbox_items WHERE id = ?", (hit.ref_id,)).fetchone()
@@ -105,14 +140,21 @@ def recall(ctx: ToolContext, args: dict, now: datetime, turn: Turn, episode: int
                     **({"his_own_promise": True} if e["kind"] == "promise" else {}),
                 })
     weeks = compaction.recall_weeks(ctx.conn, query, now, limit=3)
+    past = transitions.past_facts(ctx.conn, query)
+    quotes = ctx.memory.shared_quotes(list(found.values()))
     return {
         "ok": True,
         "memories": [
             {"id": f.id, "text": f.text, **({"topic": f.topic} if f.topic else {}),
-             **({"kind": "经历"} if f.category == MOMENT else {}), "recorded": f.recorded(tz)}
+             **({"kind": "经历"} if f.category == MOMENT else {}), "recorded": f.recorded(tz),
+             **({"ours": True} if f.ours else {}),
+             **({"feeling": f.feeling} if f.feeling else {}),
+             **({"alf_said": quotes[f.id], "he_replied": f.quote} if f.id in quotes else {})}
             for f in found.values()
-        ],
+        ] + [{"domain": dm["domain"], "text": dm["text"]} for dm in domain_matches],
         "said_before": said,
+        **({"changes": [{"previous": old.text, "current": current.text, "current_id": current.id}
+                        for old, current in past]} if past else {}),
         "emails": mails,
         **({"heard": heard, "events": events} if heard or events else {}),
         **({"weekly_summaries": weeks} if weeks else {}),
@@ -140,6 +182,26 @@ def update_memory(ctx: ToolContext, args: dict, now: datetime, turn: Turn, episo
     if not revised:
         return missing
     old, new = revised
+    mem_dir = ctx.cfg.resolved_memory_dir
+    if new.ours:
+        hybrid.remove_fact_from_files(mem_dir, old.id)
+    elif hybrid.is_initialized(mem_dir):
+        target_dom = hybrid.classify_fact_target(new.category, new.topic, new.slot, new.text)
+        if target_dom == "index":
+            hybrid.refresh_index_from_db(ctx.conn, ctx.cfg, mem_dir)
+        elif target_dom != "relationships":
+            hybrid.upsert_domain_fact(
+                mem_dir,
+                target_dom,
+                fact_id=new.id,
+                text=new.text,
+                topic=new.topic,
+                slot=new.slot,
+                recorded_at=new.recorded_at,
+                quote=new.quote,
+                superseded_ids=[old.id],
+                tz=now.tzinfo or ctx.cfg.tz,
+            )
     changes.note(f"📝 把原来记的「{old.text}」改成了：{new.text}")
     return {"ok": True, "now": new.text, "was": old.text}
 
@@ -157,5 +219,10 @@ def forget_memory(ctx: ToolContext, args: dict, now: datetime, turn: Turn, episo
     old = ctx.memory.forget(target.id, now=int(now.timestamp()))
     if not old:
         return missing
+    mem_dir = ctx.cfg.resolved_memory_dir
+    if hybrid.is_initialized(mem_dir):
+        hybrid.remove_fact_from_files(mem_dir, target.id)
+        if hybrid.classify_fact_target(old.category, old.topic, old.slot, old.text) == "index":
+            hybrid.refresh_index_from_db(ctx.conn, ctx.cfg, mem_dir)
     changes.note(f"📝 已忘掉：{old.text}")
     return {"ok": True, "forgot": old.text}

@@ -29,6 +29,7 @@ class WorkLoop:
         clean: Callable[[str], str],
         inspect: Callable[[str, bool], tuple[list[str], str | None]],
         review: Callable[[str], str | None] | None = None,
+        refresh_now: Callable[[datetime], datetime] | None = None,
     ) -> str:
         remaining = MAX_STEPS
         revised = False
@@ -54,7 +55,11 @@ class WorkLoop:
                 safe_draft = None
                 messages.append(reply.message)
                 for call in reply.tool_calls:
+                    if refresh_now is not None:
+                        now = refresh_now(now)
                     result = self.tools.run(call, now, turn, episode, changes)
+                    if refresh_now is not None:
+                        now = refresh_now(now)
                     messages.append({"role": "tool", "tool_call_id": call.id, "content": json.dumps(result, ensure_ascii=False)})
                 continue
 

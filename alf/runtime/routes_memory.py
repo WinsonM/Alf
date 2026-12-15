@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 from alf import prefs
 from alf.companion import affinity, impressions, pacts, persona
 from alf.media import heard_days, people
-from alf.memory import embed, lessons, retrieve
+from alf.memory import embed, hybrid, lessons, retrieve
 from alf.memory.store import CATEGORY_LABELS, FEEDBACK, MOMENT, Memory
 from alf.models.decide import Decider
 from alf.text import clean
@@ -37,7 +37,7 @@ class PactIn(BaseModel):
     outcome: str = Field(pattern="^(kept|dropped)$")
 
 
-def fact_view(f) -> dict:
+def fact_view(f, alf_quote: str | None = None) -> dict:
     layer = "rule" if f.category == FEEDBACK else "moment" if f.category == MOMENT else "topic" if f.topic else "core"
     return {
         "id": f.id,
@@ -57,6 +57,7 @@ def fact_view(f) -> dict:
         "open_loop": f.valid_to is None and f.category != MOMENT and (f.follow_up or f.expires_at is not None),
         "ours": f.ours,
         "feeling": f.feeling,
+        **({"alf_quote": alf_quote} if alf_quote else {}),
         "importance": f.importance if f.category == MOMENT else None,
     }
 
@@ -74,6 +75,7 @@ def make_router(ctx: ServerContext) -> APIRouter:
             mem = memory()
             mem.expire(now)
             facts = mem.history(limit=500) if all else mem.current(limit=500)
+            quotes = mem.shared_quotes(facts)
             warmth = affinity.view(ctx.conn, now)
             learned = lessons.view(ctx.conn, now)
             who = persona.view(ctx.conn, prefs.load(ctx.conn, ctx.cfg))
@@ -81,7 +83,7 @@ def make_router(ctx: ServerContext) -> APIRouter:
             agreed = pacts.view(ctx.conn, now)
             around, heard = people.view(ctx.conn), heard_days.view(ctx.conn)
         return {
-            "facts": [fact_view(f) for f in facts],
+            "facts": [fact_view(f, quotes.get(f.id)) for f in facts],
             "affinity": warmth,
             "lessons": learned,
             "persona": who,
@@ -90,6 +92,19 @@ def make_router(ctx: ServerContext) -> APIRouter:
             "people": around,
             "days": heard,
         }
+
+    @router.get("/api/memory/hybrid")
+    def get_hybrid_memory() -> dict:
+        mem_dir = ctx.cfg.resolved_memory_dir
+        if not hybrid.is_initialized(mem_dir):
+            return {"initialized": False}
+        with ctx.lock:
+            return {
+                "initialized": True,
+                "domains": [d.name for d in hybrid.list_domain_docs(mem_dir)],
+                "pending_threads": hybrid.load_pending_threads(mem_dir),
+                "relation_graph": hybrid.load_relation_graph(mem_dir),
+            }
 
     @router.patch("/api/memory/{fact_id}")
     def edit_fact(fact_id: int, body: FactIn) -> dict:

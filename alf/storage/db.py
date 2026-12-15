@@ -64,6 +64,14 @@ CREATE TABLE IF NOT EXISTS facts (
     feeling            TEXT
 );
 CREATE INDEX IF NOT EXISTS facts_current ON facts(category) WHERE valid_to IS NULL;
+CREATE INDEX IF NOT EXISTS facts_previous ON facts(superseded_by) WHERE superseded_by IS NOT NULL;
+
+-- 共同经历仍只有一个事实编号，附带能在双方对话中核对的 Alf 原话。
+CREATE TABLE IF NOT EXISTS shared_exchanges (
+    fact_id     INTEGER PRIMARY KEY REFERENCES facts(id) ON DELETE CASCADE,
+    alf_episode INTEGER NOT NULL REFERENCES episodes(id) ON DELETE CASCADE,
+    alf_quote   TEXT NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS reminders (
     id                INTEGER PRIMARY KEY,

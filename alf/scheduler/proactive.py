@@ -7,7 +7,7 @@ import sqlite3
 from dataclasses import dataclass
 from datetime import datetime
 
-from alf import prompts
+from alf import prefs, prompts
 from alf.agent.chat_context import PROACTIVE_LABELS
 from alf.agent.speak import persona_style_block
 from alf.agenda import place, timeparse
@@ -196,11 +196,19 @@ def apple_reminder_lines(items: list, now: datetime, limit: int = 12) -> list[st
 def situation(ctx: JobContext, habits: Habits, snapshot: dict) -> str:
     now, conn = ctx.now, ctx.conn
     ts = int(now.timestamp())
-    lines = [*place.lines(now, ctx.cfg.tz), ""]
+    tz = prefs.active_tz(ctx.cfg, ctx.prefs)
+    lines = [
+        *place.lines(
+            now, tz,
+            place_name=ctx.prefs.get("location.place", ""),
+            notes=ctx.prefs.get("location.notes", ""),
+        ),
+        "",
+    ]
     lines += describe_snapshot(snapshot, now)
 
     lines.append("[待办提醒]（到点会自动提醒他，不用你再念）")
-    lines += [f"{reminder_line(r, now)}" for r in Reminders(conn, ctx.cfg.tz).pending(limit=15)] or ["（没有）"]
+    lines += [f"{reminder_line(r, now)}" for r in Reminders(conn, tz).pending(limit=15)] or ["（没有）"]
 
     fired = conn.execute(
         "SELECT text, created_at FROM episodes WHERE kind = 'reminder' AND created_at >= ? ORDER BY id",

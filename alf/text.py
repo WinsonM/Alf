@@ -10,7 +10,7 @@ _SQUASH = re.compile(r"[\W_]+")
 _RUN = re.compile(r"[㐀-䶿一-鿿豈-﫿]+|[a-z0-9]+")
 
 # 程序附在回复后面的回执行开头符号。模型说的话到第一行回执为止。
-RECEIPT_MARKS = ("⏰", "🗑", "📝", "📅", "☑️", "✉️", "📤", "⚙️", "🎭", "🤝", "🔎", "🎧", "❓", "⚠️ 核对")
+RECEIPT_MARKS = ("⏰", "🗑", "📝", "📅", "☑️", "✉️", "📤", "⚙️", "📍", "🎭", "🤝", "🔎", "🎧", "❓", "⚠️ 核对")
 MAX_BUBBLES = 3
 
 
@@ -24,6 +24,21 @@ def cut(value: object, limit: int) -> str:
     """折叠空白并在超长时附省略号。"""
     text = clean(value)
     return text[:limit] + ("…" if len(text) > limit else "")
+
+
+def clean_sentence(value: object, limit: int) -> str:
+    """折叠空白并在超长时按完整句号/分句边界安全截断，绝不留半句话。"""
+    text = clean(value)
+    if len(text) <= limit:
+        return text
+    window = text[:limit]
+    best_end = max((window.rfind(ch) for ch in ("。", "！", "？", "；", "!", "?", "\n")), default=-1)
+    if best_end >= limit // 3:
+        return window[: best_end + 1].rstrip()
+    clause_end = max((window.rfind(ch) for ch in ("，", ",", "、")), default=-1)
+    if clause_end >= limit // 2:
+        return window[:clause_end].rstrip("，,、 ") + "。"
+    return window.rstrip() + "…"
 
 
 def squash(text: str | None) -> str:
@@ -81,6 +96,16 @@ def strip_fake_receipts(text: str) -> str:
     """删掉模型模仿程序回执写的行（真回执只来自 Changes，在回复核对完之后再附）。"""
     kept = [line for line in text.splitlines() if not line.lstrip().startswith(RECEIPT_MARKS)]
     return "\n".join(kept).strip()
+
+
+def chat_body(text: str) -> str:
+    """只取程序回执前面的正文，避免把草稿正文或操作结果引用为 Alf 的话。"""
+    lines = []
+    for line in text.splitlines():
+        if line.lstrip().startswith(RECEIPT_MARKS):
+            break
+        lines.append(line)
+    return "\n".join(lines).strip()
 
 
 def bubbles(kind: str, text: str) -> list[str]:

@@ -44,12 +44,13 @@ def test_model_sees_time_reminders_memory_and_the_message(make_chat):
     assert [t["function"]["name"] for t in request["tools"]] == [
         "create_reminder", "update_reminder", "cancel_reminder", "add_calendar_event", "add_apple_reminder", "undo_apple_item",
         "read_email", "draft_email_reply", "discard_email_draft", "remember",
-            "change_setting", "note_correction", "settle_rule_proposal",
+            "change_setting", "update_location", "note_correction", "settle_rule_proposal",
             "note_about_self", "withdraw_impression", "make_pact", "settle_pact", "web_search", "recall", "update_memory", "forget_memory", "run_python", "run_shell", "mcp_call"]
     assert fake.context() == "\n".join([
         "[现在] 2026年9月22日 周二 10:00（上午）",
-        "[他在哪] Australia/Sydney（南半球，那里现在是春天）。上面的钟点就是他那里的时间。农历、节气说的是中国的时令，"
-        "和他那里的冷暖是反着的：可以提这是什么节气，不要照着它提醒他天冷天热、添衣减衣。", "",
+        "[他在哪] Australia/Sydney（南半球，那里现在是春天）（当前在：悉尼）。上面的钟点就是他那里的时间。农历、节气说的是中国的时令，"
+        "和他那里的冷暖是反着的：可以提这是什么节气，不要照着它提醒他天冷天热、添衣减衣。",
+        "[日期锚点] 前天=2026年9月20日（周日），昨天=2026年9月21日（周一），明天=2026年9月23日（周三），后天=2026年9月24日（周四）；上个月=2026年8月，下个月=2026年10月", "",
         "[待办提醒]", "#1 开会｜今天 9月22日（周二）15:00｜提前半小时（14:30）提醒（还有 5 小时）", "",
         "[日历]（未来 7 天）", "（还没接上他的日历，所以这里是空的；被问到日历上有什么就直说还没接上）", "",
         "[发信能力] 当前没有配置可发信的邮箱，不要请用户再次确认发送。", "",
@@ -191,7 +192,9 @@ def test_facts_mentioned_in_passing_are_stored_after_the_reply_is_out(make_chat,
 def test_relative_days_reach_the_extractor_as_dates(make_chat):
     fake = FakeLLM("那得好好准备一下")
     make_chat(fake).handle(Turn("明天是我妈生日"))
-    assert fake.extract_requests[0]["messages"][1]["content"].endswith("要分析的消息：\n9月23日是我妈生日")
+    content = fake.extract_requests[0]["messages"][1]["content"]
+    assert "明天=2026年9月23日（周三）" in content
+    assert content.endswith("要分析的消息：\n明天是我妈生日")
 
 
 def test_small_talk_and_failures_do_not_touch_memory_or_the_reply(make_chat):
@@ -303,7 +306,7 @@ def test_a_claim_that_survives_the_check_is_corrected_by_the_program(make_chat):
 
 
 def test_a_receipt_of_the_other_kind_does_not_back_the_claim(make_chat):
-    fake = FakeLLM([("remember", {"text": "周五要考 COMP5999", "category": "study_work"})], "记下了，提醒也设好了",
+    fake = FakeLLM([("remember", {"text": "9月25日要考 COMP5999", "category": "study_work"})], "记下了，提醒也设好了",
                    [("create_reminder", {"title": "COMP5999 考试", "time_text": "周五下午五点"})], "都好了")
     agent = make_chat(fake)
     reply = agent.handle(Turn("周五下午五点考 COMP5999，提醒我"))

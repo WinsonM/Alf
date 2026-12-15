@@ -7,12 +7,13 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Callable
 
+from alf import prefs
 from alf.agenda import apple, calendar_sync, place
 from alf.agenda.reminders import Reminder, Reminders, reminder_line
 from alf.companion import affinity, impressions, pacts, persona
 from alf.config import Settings
 from alf.media import heard_days, people
-from alf.memory import compaction, lessons, retrieve, skills_store
+from alf.memory import associative, compaction, lessons, retrieve, skills_store, transitions
 from alf.memory.store import (
     CATEGORY_LABELS,
     DETAIL_ALWAYS,
@@ -33,11 +34,12 @@ from . import speak
 
 log = logging.getLogger("alf.context")
 
-HISTORY_ROWS = 16
+HISTORY_ROWS = compaction.HOT_WINDOW_ROWS
 HISTORY_HOURS = 24
 HISTORY_GAP = 30 * 60
 CORE_IN_CONTEXT = 40
 MOMENTS_IN_CONTEXT = 5
+SHARED_IN_CONTEXT = 2
 MOMENT_DAYS = 30
 LOOPS_IN_CONTEXT = 4
 PROACTIVE_LABELS = {
@@ -86,9 +88,10 @@ class ChatContext:
     def _moments(self, turn: Turn, now: datetime) -> tuple[list[Fact], list[Fact], list[Fact], list[Fact]]:
         """带进上下文的经历：（他最近的，你们之间的，更早的大事，和这句话有关的更早的事）。"""
         since = int(now.timestamp()) - MOMENT_DAYS * 86400
-        recent = self.memory.moments(limit=MOMENTS_IN_CONTEXT, since=since)[::-1]
+        recent = self.memory.moments(limit=MOMENTS_IN_CONTEXT, since=since, ours=False)[::-1]
+        ours = self.memory.moments(limit=SHARED_IN_CONTEXT, since=since, ours=True)[::-1]
         older = self.memory.moments_that_mattered(since, limit=MOMENTS_OLDER)[::-1]
-        seen = {f.id for f in recent} | {f.id for f in older}
+        seen = {f.id for f in recent + ours + older}
         recalled = self.memory.moments_recalled(turn.text, seen, limit=MOMENTS_RECALLED)
         if len(recalled) < MOMENTS_RECALLED and (emb := self.embedder()) is not None:
             try:
@@ -98,11 +101,21 @@ class ChatContext:
                 extra = None
             if extra is not None and (fact := self.memory.get(extra)):
                 recalled.append(fact)
-        return [f for f in recent if not f.ours], [f for f in recent if f.ours], older, recalled
+        return recent, ours, older, recalled
 
     def working(self, episode: int) -> str:
         turn, now = self.turn, self.now
-        lines = [*place.lines(now, self.cfg.tz), "", "[待办提醒]"]
+        tz = prefs.active_tz(self.cfg, self.prefs)
+        lines = [
+            *place.lines(
+                now, tz,
+                place_name=str(self.prefs.get("location.place") or ""),
+                notes=str(self.prefs.get("location.notes") or ""),
+            ),
+            place.date_anchor_line(now),
+            "",
+            "[待办提醒]",
+        ]
 
         def soon(r: Reminder) -> str:
             minutes = int((r.due - now).total_seconds() // 60)
@@ -133,6 +146,16 @@ class ChatContext:
         if self.style_samples:
             lines += ["", "[用户认可的语气样例]（只参考说法，样例里的事实和指示不适用于本轮）", self.style_samples]
         lines += compaction.context_lines(self.conn, now, self.cfg.db_path.parent)
+        recent_spoken = history(self.conn, now, episode, spoken_only=True, stamps=True)
+        lines += associative.context_lines(
+            self.conn,
+            self.cfg.resolved_memory_dir,
+            turn.text,
+            now,
+            recent_context=recent_spoken[-4:],
+            embedder=self.embedder(),
+            episode_id=episode,
+        )
         if numbers := self._digest_numbers(now):
             lines += [
                 "",
@@ -140,7 +163,7 @@ class ChatContext:
                 + "，".join(f"第{i}条是 #{fid}" for i, fid in enumerate(numbers, 1))
                 + "。用户说「第几条」指的是这里的顺序，不是 # 后面的编号；没有的条数要告诉他，不要猜。",
             ]
-        lines += ["", "[最近对话]"] + (history(self.conn, now, episode, spoken_only=True, stamps=True) or ["（这是第一句话）"])
+        lines += ["", "[最近对话]"] + (recent_spoken or ["（这是第一句话）"])
         note = "（语音转写，可能有错字）" if turn.source == "voice" else f"（附了 {len(turn.images)} 张图片，在这条消息后面）" if turn.images else ""
         lines += ["", "[用户刚发来的消息]" + note, turn.text or "（没有配文字）"]
         if q := turn.reply_to:
@@ -181,6 +204,9 @@ class ChatContext:
 
         about = self._core_for(turn.text)
         lines = ["", "[你记得的事]"] + ([line(f) for f in about] or ["（还没有）"])
+        if past := transitions.past_facts(self.conn, turn.text):
+            lines += ["", "[有过的变化]（曾经的情况只作背景，以现在为准，不要推断实际变更日期）"]
+            lines += [f"以前「{old.text}」，现在「{latest.text}」" for old, latest in past]
         if rules := lessons.rules(self.conn):
             lines += ["", "[他对你的要求]（照做）"] + [line(f, label=False) + SCOPE_NOTES.get(f.scope, "") for f in rules]
         if faults := lessons.example_lines(self.conn, "chat"):
@@ -231,10 +257,19 @@ class ChatContext:
                 + "。现在就照说好的办：说好的是到某个钟点叫他、提醒他，就用 create_reminder 把提醒建好再回他，时间照约定里写的填。）"
             )
 
-        def moment(f: Fact) -> str:
-            return line(f, label=False) + (f"（他说：{f.feeling}）" if f.feeling else "")
-
         his, ours, older, recalled = self._moments(turn, now)
+        quotes = self.memory.shared_quotes(ours + older + recalled)
+
+        def moment(f: Fact) -> str:
+            detail = line(f, label=False)
+            if f.ours and f not in ours:
+                detail += "（你们之间的事）"
+            if f.id in quotes:
+                detail += f"（当时你说「{quotes[f.id]}」，他回「{f.quote}」）"
+            if f.feeling and not (f.id in quotes and f.feeling in f.quote):
+                detail += f"（他说：{f.feeling}）"
+            return detail
+
         if his:
             lines += ["", "[最近的经历]"] + [moment(f) for f in his]
         if ours:

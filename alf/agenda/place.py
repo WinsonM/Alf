@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 import zoneinfo
-from datetime import datetime, tzinfo
+from datetime import datetime, timedelta, tzinfo
 from functools import lru_cache
 from pathlib import Path
 
@@ -48,22 +48,64 @@ def now_line(now: datetime) -> str:
     return f"[现在] {now.year}年{now.month}月{now.day}日 周{WEEKDAY[now.weekday()]} {now:%H:%M}（{part_of_day(now)}）"
 
 
-def where_line(tz: tzinfo | None, now: datetime) -> str | None:
+def _fmt_day(dt: datetime) -> str:
+    return f"{dt.year}年{dt.month}月{dt.day}日（周{WEEKDAY[dt.weekday()]}）"
+
+
+def _shift_month(year: int, month: int, delta: int) -> tuple[int, int]:
+    total = year * 12 + (month - 1) + delta
+    return total // 12, total % 12 + 1
+
+
+def date_reference(now: datetime) -> str:
+    """相对日期与相邻月份的精确对照，避免模型硬算日历或混淆过去与未来月份。"""
+    d_m2 = now - timedelta(days=2)
+    d_m1 = now - timedelta(days=1)
+    d_p1 = now + timedelta(days=1)
+    d_p2 = now + timedelta(days=2)
+    prev_y, prev_m = _shift_month(now.year, now.month, -1)
+    next_y, next_m = _shift_month(now.year, now.month, 1)
+    return (
+        f"前天={_fmt_day(d_m2)}，昨天={_fmt_day(d_m1)}，"
+        f"明天={_fmt_day(d_p1)}，后天={_fmt_day(d_p2)}；"
+        f"上个月={prev_y}年{prev_m}月，下个月={next_y}年{next_m}月"
+    )
+
+
+def date_anchor_line(now: datetime) -> str:
+    return f"[日期锚点] {date_reference(now)}"
+
+
+def date_header(now: datetime, *, label: str = "今天") -> str:
+    return (
+        f"{label}：{now.year}年{now.month}月{now.day}日 周{WEEKDAY[now.weekday()]}\n"
+        f"日期参考：{date_reference(now)}"
+    )
+
+
+def where_line(tz: tzinfo | None, now: datetime, *, place_name: str = "", notes: str = "") -> str | None:
     key = getattr(tz, "key", None)
-    if not key:
+    clean_place = (place_name or "").strip()
+    clean_notes = (notes or "").strip()
+    if not key and not clean_place:
         return None
-    found = season(tz, now)
+    base = key or clean_place
+    extra_place = f"（当前在：{clean_place}）" if (clean_place and key and clean_place != key) else ""
+    found = season(tz, now) if key else None
     if not found:
-        return f"[他在哪] {key}。上面的钟点就是他那里的时间。"
-    name, south = found
-    line = f"[他在哪] {key}（{'南' if south else '北'}半球，那里现在是{name}）。上面的钟点就是他那里的时间。"
-    if south:
-        line += "农历、节气说的是中国的时令，和他那里的冷暖是反着的：可以提这是什么节气，不要照着它提醒他天冷天热、添衣减衣。"
+        line = f"[他在哪] {base}{extra_place}。上面的钟点就是他那里的时间。"
+    else:
+        name, south = found
+        line = f"[他在哪] {base}（{'南' if south else '北'}半球，那里现在是{name}）{extra_place}。上面的钟点就是他那里的时间。"
+        if south:
+            line += "农历、节气说的是中国的时令，和他那里的冷暖是反着的：可以提这是什么节气，不要照着它提醒他天冷天热、添衣减衣。"
+    if clean_notes:
+        line += f"（备注：{clean_notes}）"
     return line
 
 
-def lines(now: datetime, tz: tzinfo | None) -> list[str]:
-    where = where_line(tz, now)
+def lines(now: datetime, tz: tzinfo | None, *, place_name: str = "", notes: str = "") -> list[str]:
+    where = where_line(tz, now, place_name=place_name, notes=notes)
     return [now_line(now)] + ([where] if where else [])
 
 

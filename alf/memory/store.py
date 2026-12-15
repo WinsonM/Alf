@@ -34,7 +34,7 @@ from datetime import datetime
 
 from alf.models.decide import NONE, RELATE_TASK, RELATIONS, Decider, DecisionError, choice, pick, same_note_question
 from alf.storage import fts
-from alf.text import clean, same_wording as same_wording, squash, tokens
+from alf.text import chat_body, clean, same_wording as same_wording, squash, tokens
 
 DETAIL_ALWAYS = 30
 TOPIC_IN_CONTEXT = 40
@@ -70,6 +70,10 @@ LOOP_QUIET = 20 * 3600    # it came up within this long: no need to raise it aga
 LOOP_MAX_ASKS = 2         # Alf raised it this many times and he did not pick it up: stop
 DEFAULT_IMPORTANCE = 5
 _COMMON = fts.COMMON     # bigrams too common to mean that two sentences are about the same thing
+_SHARED_QUERY = re.compile(
+    r"(?:我们|咱们|我俩|咱俩|你和我|我和你|你我).{0,16}(?:共同经历|回忆|玩笑|梗|趣事|默契|故事|外号)"
+    r"|(?:共同|专属)的?(?:回忆|经历|梗)"
+)
 _NUMBER = re.compile(r"\d+(?:\.\d+)?")
 _NEGATION = re.compile(r"[不没别未无非停]|^(?:no|not|never|dont|stop)$")
 # How much of the shorter sentence's wording the two must share to be "the same matter" (same_matter), and how much of
@@ -248,23 +252,60 @@ class Memory:
         name = clean(topic, TOPIC_CHARS)
         return next((t for t, _, _ in self.topics() if same_wording(t, name)), name)
 
-    def moments(self, limit: int = 5, since: int = 0) -> list[Fact]:
+    def moments(self, limit: int = 5, since: int = 0, *, ours: bool | None = None) -> list[Fact]:
         rows = self.conn.execute(
             "SELECT * FROM facts WHERE valid_to IS NULL AND category = ? AND recorded_at >= ?"
-            " ORDER BY recorded_at DESC, id DESC LIMIT ?", (MOMENT, since, limit))
+            " AND (? IS NULL OR ours = ?) ORDER BY recorded_at DESC, id DESC LIMIT ?", (MOMENT, since, ours, ours, limit))
         return [Fact.from_row(r) for r in rows]
+
+    def shared_for_query(self, query: str, limit: int = 3) -> list[Fact]:
+        """问「我们以前有什么梗」时，原话和记忆正文可能一个词也对不上。"""
+        return self.moments(ours=True, limit=limit) if _SHARED_QUERY.search(query) else []
+
+    def shared_quotes(self, facts: list[Fact]) -> dict[int, str]:
+        ids = [f.id for f in facts if f.ours and f.valid_to is None]
+        if not ids:
+            return {}
+        rows = self.conn.execute(
+            "SELECT x.fact_id, x.alf_quote FROM shared_exchanges x JOIN facts f ON f.id=x.fact_id"
+            f" WHERE f.valid_to IS NULL AND x.fact_id IN ({','.join('?' for _ in ids)})", ids)
+        return {row["fact_id"]: row["alf_quote"] for row in rows}
+
+    def _save_exchange(self, fact_id: int, episode: int, quote: str, alf_quote: str) -> None:
+        """只保留可逐字核验的对话配对。不能拿其他渠道、后来发的消息或回执作证。"""
+        replies = self.conn.execute(
+            "SELECT a.id, a.text, u.text AS reaction FROM episodes u JOIN episodes a"
+            " ON a.id < u.id AND a.session_id=u.session_id AND a.channel IS u.channel"
+            " WHERE u.id=? AND u.role='user' AND u.kind='chat' AND a.role='alf' AND a.kind='chat'"
+            " AND a.created_at BETWEEN u.created_at-86400 AND u.created_at ORDER BY a.id DESC",
+            (episode,))
+        phrase = clean(alf_quote, 80)
+        for row in replies:
+            body = chat_body(row["text"])
+            if not body:
+                continue  # 后台可能单独补发回执，跳过它，仍只核对紧邻的上一条聊天。
+            if len(squash(phrase)) >= 2 and quote in clean(row["reaction"]) and phrase in clean(body):
+                self.conn.execute("INSERT INTO shared_exchanges(fact_id, alf_episode, alf_quote) VALUES (?, ?, ?)",
+                                  (fact_id, row["id"], phrase))
+            break
 
     def moments_recalled(self, text: str, skip: set[int], limit: int = 3) -> list[Fact]:
         """Older moments that what he just said touches on: "蓝山" brings back the hike from two months ago.
         Plain full-text match, best first; `skip` holds the ones already shown."""
         asked = {t for t in tokens(text) if len(t) > 1 and not t.isdigit() and t not in _COMMON}
         out = []
-        for f in self.search(text, limit=limit + len(skip) + 8, category=MOMENT) if asked else []:
-            shared = asked & set(tokens(f.text))
+        hits = self.search(text, limit=limit + len(skip) + 8, category=MOMENT) if asked else []
+        quotes = self.shared_quotes(hits)
+        for f in hits:
+            words = [f.text, f.quote, quotes.get(f.id)] if f.ours else [f.text]
+            shared = asked & set(tokens(" ".join(filter(None, words))))
             # Any shared bigram is a match for the index, and "考试" alone would drag in every exam he ever sat.
             # So: two shared words, or one that hardly occurs anywhere else in memory (a place, a name).
             if f.id not in skip and (len(shared) >= 2 or any(self._rare(t) for t in shared)):
                 out.append(f)
+        if len(out) < limit:
+            seen = skip | {f.id for f in out}
+            out.extend(f for f in self.shared_for_query(text, limit + len(skip)) if f.id not in seen)
         return out[:limit]
 
     def _rare(self, token: str) -> bool:
@@ -347,8 +388,10 @@ class Memory:
 
     def _index(self, fact_id: int) -> None:
         """Index the topic and slot with the text, so a search for "健身" finds the facts filed under it."""
-        r = self.conn.execute("SELECT text, topic, slot FROM facts WHERE id = ?", (fact_id,)).fetchone()
-        fts.reindex(self.conn, "facts_fts", fact_id, " ".join(p for p in (r["topic"], r["slot"], r["text"]) if p))
+        r = self.conn.execute(
+            "SELECT f.topic, f.slot, f.text, CASE WHEN f.ours THEN f.quote END, x.alf_quote"
+            " FROM facts f LEFT JOIN shared_exchanges x ON f.id=x.fact_id WHERE f.id=?", (fact_id,)).fetchone()
+        fts.reindex(self.conn, "facts_fts", fact_id, " ".join(filter(None, r)))
 
     def history(self, limit: int = 200) -> list[Fact]:
         rows = self.conn.execute("SELECT * FROM facts ORDER BY id DESC LIMIT ?", (limit,))
@@ -369,10 +412,18 @@ class Memory:
               confidence: float | None = None, needs_confirmation: bool = False,
               topic: str | None = None, slot: str | None = None, expires_at: int | None = None,
               quote: str | None = None, follow_up: bool = False, importance: int | None = None,
-              scope: str | None = None, ours: bool = False, feeling: str | None = None,
+              scope: str | None = None, ours: bool = False, feeling: str | None = None, alf_quote: str | None = None,
               settled: frozenset[int] = frozenset()) -> WriteResult:
         """`settled`: facts written a moment ago, in the conversation itself, with all of its context. A write that
         would replace or repeat one of them (the background pass looking at the same sentence again) leaves it alone."""
+        ours = category == MOMENT and ours is True
+        if ours and episode_id is not None and quote:
+            # 工具、后台抽取和晚间归纳可以用不同措辞描述同一段互动。
+            existing = self.conn.execute(
+                "SELECT * FROM facts WHERE source_episode=? AND category=? AND ours=1", (episode_id, MOMENT))
+            for row in existing:
+                if same_wording(row["quote"], quote) or same_matter(row["text"], text):
+                    return WriteResult(Fact.from_row(row), "duplicate", [])
         topic = self.topic_name(topic) if topic and str(topic).strip() else None
         slot = " ".join(str(slot).split()) or None if slot else None
         homes: list[Fact] = []      # 这一条要换掉的旧住处
@@ -399,7 +450,7 @@ class Memory:
         by_id = {f.id: f for f in (group[:5] if topic else self.current(category, limit=5)) + self.search(text, limit=5)}
         # Same topic, different slot: a different item by construction, never a candidate for replacement.
         candidates = [f for f in by_id.values()
-                      if not (keyed and f.id == keyed.id) and f.id not in {h.id for h in homes} | kept
+                      if f.ours == ours and not (keyed and f.id == keyed.id) and f.id not in {h.id for h in homes} | kept
                       and not (slot and f.topic == topic and f.slot and not same_wording(f.slot, slot))][:6]
         if same := next((f for f in [*([keyed] if keyed else []), *candidates] if same_wording(f.text, text)), None):
             return WriteResult(same, "duplicate", [])     # word-for-word the same: no need to ask a model
@@ -435,6 +486,8 @@ class Memory:
                  scope if category == FEEDBACK else None, bool(ours) and category == MOMENT,
                  (" ".join(str(feeling).split())[:40] or None) if feeling and category == MOMENT else None))
             new_id = cur.lastrowid
+            if ours and episode_id and quote and alf_quote:
+                self._save_exchange(new_id, episode_id, quote, alf_quote)
             for f in outdated:
                 self.conn.execute("UPDATE facts SET valid_to = ?, superseded_by = ? WHERE id = ?", (now, new_id, f.id))
             if outdated:

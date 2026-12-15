@@ -156,7 +156,7 @@ def test_recall_finds_unlisted_detail_and_what_he_said_long_ago(make_chat, conn)
 
 def test_remember_files_detail_under_a_topic_and_dated_things_get_an_end(make_chat):
     fake = FakeLLM([("remember", {"text": "上斜哑铃卧推单边 27.5kg", "category": "health", "topic": "健身", "slot": "上斜哑铃卧推"}),
-                    ("remember", {"text": "周五考 COMP5999", "category": "study_work", "until": "周五"}),
+                    ("remember", {"text": "9月25日考 COMP5999", "category": "study_work", "until": "周五"}),
                     ("remember", {"text": "别老问我要不要记", "category": "feedback"}),
                     ("remember", {"text": "去年去过日本", "category": "other", "until": "去年某天"})], "好",
                    [("remember", {"text": "上斜哑铃卧推单边 30kg", "category": "health", "topic": "健身", "slot": "上斜哑铃卧推"})], "30 了，可以啊")
@@ -173,7 +173,7 @@ def test_remember_files_detail_under_a_topic_and_dated_things_get_an_end(make_ch
 
 
 def test_telling_how_it_went_becomes_a_moment_and_the_question_is_not_asked_again(make_chat):
-    fake = FakeLLM("徒步怎么样？", [("remember", {"text": "昨天和 leo 徒步很累但风景好", "category": "moment", "about": 1,
+    fake = FakeLLM("徒步怎么样？", [("remember", {"text": "9月21日和 leo 徒步很累但风景好", "category": "moment", "about": 1,
                                                  "topic": "不该有主题", "until": "明天"})], "听着就爽")
     agent = make_chat(fake)
     agent.memory.write("9月21日约了 leo 去徒步", "other", now=TS - 86400, expires_at=TS - 3600)

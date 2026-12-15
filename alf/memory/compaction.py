@@ -1,9 +1,9 @@
 """类人记忆衰减的会话压缩机制（Human-Like Memory Decay Compaction）。
 
 参照人脑遗忘曲线分四层管理对话短期与中期记忆：
-1. 瞬时记忆（热区 · 当天最近 10–12 条原文）：100% 原文保留，保证语气与指代连贯；
+1. 瞬时记忆（热区 · 24 小时内最近 64 条时间线记录）：保留近期对话的语气与指代；
 2. 近期记忆（温区 · 1–3 天详细日摘要）：保留具体细节、人名、情绪与未完话题，常驻上下文；
-3. 中期记忆（凉区 · 4–30 天粗粒度周摘要）：自动丢弃琐碎细节、只留主干，平时不占主上下文，由 recall 按需唤醒；
+3. 中期记忆（周摘要）：保留事件主干与有情感价值的互动，由 recall 按需唤醒；
 4. 远期自然遗忘（冷区 · 超过 30 天）+ 重大事件永久落盘文件：
    - 普通周摘要超过 30 天（含反复提及带来的抗遗忘顺延）自动淡出；
    - 重要程度 >= 8 分的重大事件永久追加写入 data/memory/milestones.md（人类可直接打开阅读和修改），永不遗忘。
@@ -17,12 +17,12 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from alf.storage import fts
-from alf.text import clean
+from alf.text import chat_body, clean, clean_sentence
 from .store import was_said
 
 log = logging.getLogger("alf.compaction")
 
-HOT_WINDOW_ROWS = 16             # 瞬时热区保留最近多少条原文（与 HISTORY_ROWS 对齐）
+HOT_WINDOW_ROWS = 64             # 近期对话和日摘要共用这一界线，避免过早压缩
 COMPACT_STEP_ROWS = 8            # 滑出热区的新消息攒够这么多条再增量压缩，避免每轮阻塞调模型
 RECENT_DAYS = 3                  # 近期详细日摘要保留几天常驻上下文
 FORGET_DAYS = 30                 # 普通中期周摘要超过多少天自然淡出
@@ -33,7 +33,9 @@ MILESTONES_REL = Path("memory") / "milestones.md"
 DAY_COMPACT_PROMPT = """你负责把用户和私人助理 Alf 这一天的对话压缩成一份「近期详细日摘要」，输出 JSON。
 
 要求（模拟人脑对近几天的记忆：细节清晰）：
-- summary：200–300 字以内的中文摘要，保留具体细节——聊了什么事、涉及哪些人、具体的数字/计划、用户的情绪、以及还没聊完的话题。不要流水账，不要编造对话里没有的信息。
+- summary：200–300 字的中文摘要。合并早些时候的摘要和新增对话，保留具体的人、事、数字、计划、明确的情绪和未完话题。区分过去和现在、计划和结果，用户纠正过的错误别再当事实。
+- 如果有值得记住的互动，保留一个具体片段，如共同梗的来由、Alf 说了什么、用户怎样接话，或用户明确表示喜欢或介意的分寸。日常小事也可以有意义。用户没回应的玩笑不能算共同梗。
+- 只写材料中有依据的内容。分清说话人，直接引用须逐字对应原话。不能把通知、回执或 Alf 的猜测当成用户的经历，不推断感情或关系变化。没有这样的片段就不写，不要编造。
 - importance：这一天整体有多重要（1–10）。日常闲聊 3–5，考试/面试/旅行/生病 6–7，人生大事（毕业、搬家、换工作、重要关系变化、重大决定）8–10。
 - milestones：如果当天发生了真正重大的事（importance >= 8，以后过半年一年也该记住的大事），列出来；普通日子输出空数组 []。每项格式：{"event": "一句话写清重大事件", "quote": "用户原话一小段", "feeling": "用户当时的感受（没有就留空）", "importance": 8}。
 
@@ -41,10 +43,12 @@ DAY_COMPACT_PROMPT = """你负责把用户和私人助理 Alf 这一天的对话
 
 WEEK_COMPACT_PROMPT = """你负责把几天的「详细日摘要」进一步压缩成一份「中期粗粒度周摘要」，输出 JSON。
 
-要求（模拟人脑对一两周前的记忆：丢掉琐碎细节，只留主干和结果）：
-- summary：120 字以内的中文摘要，主动丢弃吃了什么、临时吐槽、细碎过程，只保留这周发生了哪几件主要的事以及结果。
+要求：
+- summary：200 字以内的中文摘要。合并已有周摘要与新增日摘要，保留主要进展、结果和未完话题。分清真实变化与记错后更正，后者只留正确内容。
+- 琐事可略。有情感价值的日常细节要保留一两处，例如共同梗的来由、用户明确说出的感受、彼此如何回应、哪些玩笑可以开或需要收住。更新时别仅因有新材料就丢掉已有的关键片段。
+- 只依据输入摘要，不编造对话、情绪、亲密程度或共同经历。不把 Alf 的话当成用户说的，也不把一句玩笑推断为长期偏好。证据不足就省略。
 - importance：这周整体重要程度（1–10）。
-- milestones：如果里面有之前漏记的重大人生事件（importance >= 8），补列出来；没有就输出 []。
+- milestones：仅补录新增日摘要中漏掉的重大人生事件（importance >= 8），每项填写来源日摘要的 day（YYYY-MM-DD）、event 和 importance。日常互动留在 summary 中，没有重大事件就输出 []。
 
 只输出 JSON：{"summary": "……", "importance": 5, "milestones": []}"""
 
@@ -118,7 +122,7 @@ def compact_day(conn: sqlite3.Connection, llm, day_str: str, now: datetime, data
     existing = conn.execute("SELECT last_episode_id, summary FROM memory_compactions WHERE level = 'day' AND period = ?",
                             (day_str,)).fetchone()
     after_id = existing["last_episode_id"] or 0 if existing else 0
-    sql = "SELECT id, role, text, created_at FROM episodes WHERE created_at >= ? AND created_at < ? AND id > ?"
+    sql = "SELECT id, role, kind, text, created_at FROM episodes WHERE created_at >= ? AND created_at < ? AND id > ?"
     params: list = [start_ts, end_ts, after_id]
     if before_episode is not None:
         sql += " AND id < ?"
@@ -127,14 +131,27 @@ def compact_day(conn: sqlite3.Connection, llm, day_str: str, now: datetime, data
     rows = conn.execute(sql, params).fetchall()
     if len(rows) < min_rows:
         return None
+    # 晚报与回执照常显示，但不把系统对记忆的复述压成用户新说的话。
     lines = []
-    if existing and existing["summary"]:
-        lines.append(f"[当天早些时候的摘要]\n{existing['summary']}\n")
-    lines.append("[新增对话]")
     for r in rows:
-        who = "用户" if r["role"] == "user" else "Alf"
+        who, text = "用户", r["text"]
+        if r["role"] == "alf":
+            if r["kind"] == "digest":
+                continue
+            if r["kind"] == "chat":
+                who = "Alf"
+                text = chat_body(text)
+                if not text:
+                    continue
+            else:
+                who = "Alf 通知"
         t = datetime.fromtimestamp(r["created_at"], now.tzinfo).strftime("%H:%M")
-        lines.append(f"[{t}] {who}：{r['text'][:240]}")
+        lines.append(f"[{t}] {who}：{text[:240]}")
+    if not lines:
+        return None
+    lines.insert(0, "[新增对话]")
+    if existing and existing["summary"]:
+        lines.insert(0, f"[当天早些时候的摘要]\n{existing['summary']}\n")
     try:
         data = llm.json("memory.compact", [
             {"role": "system", "content": DAY_COMPACT_PROMPT},
@@ -143,7 +160,7 @@ def compact_day(conn: sqlite3.Connection, llm, day_str: str, now: datetime, data
     except Exception as e:
         log.warning("日摘要压缩失败（%s）：%s", day_str, e)
         return None
-    summary = clean(data.get("summary"), 420)
+    summary = clean_sentence(data.get("summary"), 480)
     if not summary:
         return None
     importance = max(1, min(10, int(data.get("importance") or 5)))
@@ -165,7 +182,7 @@ def compact_day(conn: sqlite3.Connection, llm, day_str: str, now: datetime, data
 
 
 def compact_older_to_weeks(conn: sqlite3.Connection, llm, now: datetime, data_dir: Path) -> int:
-    """将超过 RECENT_DAYS（3天）的详细日摘要合并压缩为粗粒度周摘要（丢失细节），并标记原日摘要为已折叠。"""
+    """合并达到 RECENT_DAYS 的日摘要，保留事件脉络与有意义的互动，成功后折叠日摘要。"""
     if llm is None:
         return 0
     cutoff_day = (now.date() - timedelta(days=RECENT_DAYS)).isoformat()
@@ -192,19 +209,21 @@ def compact_older_to_weeks(conn: sqlite3.Connection, llm, now: datetime, data_di
             data = llm.json("memory.compact", [
                 {"role": "system", "content": WEEK_COMPACT_PROMPT},
                 {"role": "user", "content": f"周次：{week_key}\n\n" + "\n".join(parts)},
-            ], max_tokens=350, temperature=0)
+            ], max_tokens=500, temperature=0)
         except Exception as e:
             log.warning("周摘要压缩失败（%s）：%s", week_key, e)
             continue
-        summary = " ".join(str(data.get("summary") or "").split())[:240]
+        summary = clean_sentence(data.get("summary"), 240)
         if not summary:
             continue
         importance = max([int(data.get("importance") or 5), *(int(r["importance"] or 5) for r in items)])
+        # 周压缩只读摘要，无法从中核验用户原话或感受，不能将转述当成原话永久保存。
+        source_days = {r["period"] for r in items}
         for m in (data.get("milestones") if isinstance(data.get("milestones"), list) else [])[:2]:
             if isinstance(m, dict) and int(m.get("importance") or 0) >= MILESTONE_IMPORTANCE:
-                append_milestone(data_dir, day=items[-1]["period"], event=m.get("event", ""),
-                                 quote=m.get("quote", ""), feeling=m.get("feeling", ""),
-                                 importance=int(m.get("importance") or MILESTONE_IMPORTANCE))
+                day = clean(m.get("day"))
+                if day in source_days:
+                    append_milestone(data_dir, day=day, event=m.get("event", ""), importance=int(m["importance"]))
         _save_compaction(conn, level="week", period=week_key, summary=summary, importance=importance,
                          start_at=min(r["start_at"] for r in items), end_at=max(r["end_at"] for r in items), now=ts)
         with conn:

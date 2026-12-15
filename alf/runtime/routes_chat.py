@@ -111,9 +111,9 @@ def make_router(ctx: ServerContext) -> APIRouter:
 
     @router.get("/api/proactive")
     def get_proactive() -> dict:
-        now = datetime.now(ctx.cfg.tz)
         with ctx.lock:
             current = prefs.load(ctx.conn, ctx.cfg)
+            now = datetime.now(prefs.active_tz(ctx.cfg, current))
             entries = proactive.recent(ctx.conn)
             stats = feedback.stats(ctx.conn, now)
             snapshot = load_snapshot(ctx.conn)

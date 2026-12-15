@@ -122,7 +122,11 @@ class Heartbeat(threading.Thread):
     def run(self) -> None:
         while not self._halt.is_set():
             try:
-                self.tick(datetime.now(self.cfg.tz))
+                if self._conn is None:
+                    self._conn = db.connect(self.cfg.db_path)
+                    self._decider = self.make_decider(self._conn)
+                    self._llm = self.make_llm(self._conn) if self.make_llm else None
+                self.tick(prefs.now_in(self._conn, self.cfg))
             except Exception:
                 log.exception("这一轮心跳失败，下一轮继续")
             self._halt.wait(self.cfg.heartbeat_tick)

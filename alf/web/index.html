@@ -337,6 +337,17 @@
     </div>
 
     <div class="panel glass">
+      <h2>所在地与时区</h2>
+      <p class="lead">存在 <code>data/prompts/location.md</code> 里，改了立刻生效，不用重启；在聊天里说一句"我到东京了"它也会自己更新这份文档。</p>
+      <div class="field"><label for="locPlace">当前所在城市</label><small>查本地天气、问周边时默认按这里搜</small>
+        <div class="control"><input id="locPlace" type="text" maxlength="60" placeholder="如：东京、上海、悉尼" style="width:160px"></div></div>
+      <div class="field"><label for="locTz">时区</label><small>提醒、日历、早报与南北半球季节按此计算</small>
+        <div class="control"><input id="locTz" type="text" maxlength="60" placeholder="如：Asia/Tokyo" style="width:180px"></div></div>
+      <div class="field"><label for="locNotes">备注</label><small>可选，如"出差一周""圣诞旅行"</small>
+        <div class="control"><input id="locNotes" type="text" maxlength="240" placeholder="留空即可" style="width:200px"></div></div>
+    </div>
+
+    <div class="panel glass">
       <h2>说话风格</h2>
       <div class="field"><span class="name">语气</span><small id="styleHint"></small>
         <div class="control"><div class="seg" id="stylePreset" role="radiogroup" aria-label="语气">
@@ -756,7 +767,7 @@ async function loadStatus() {
 async function fillSheet() {
   const s = await loadStatus();
   if (!s) { $('sheetSub').textContent = '连不上 Alf 服务。'; return; }
-  $('sheetSub').textContent = `${BRAINS[s.brain] || s.brain} · 每 ${s.heartbeat.tick} 秒醒一次 · ${s.tz}`;
+  $('sheetSub').textContent = `${BRAINS[s.brain] || s.brain} · 每 ${s.heartbeat.tick} 秒醒一次 · ${s.place ? s.place + '（' + s.tz + '）' : s.tz}`;
   const stats = [[s.counts.reminders, '待办提醒'], [s.counts.facts, '条记忆'], [s.counts.inbox, '封已看邮件']];
   $('stats').replaceChildren(...stats.map(([n, label]) => {
     const box = el('div', 'stat');
@@ -1111,6 +1122,7 @@ function factRow(f) {
   if (f.source === 'voice') meta.push(f.unconfirmed ? '语音听来的，还没确认' : '语音');
   if (f.current && f.expires_at) { const e = new Date(f.expires_at * 1000); meta.push(`到 ${e.getMonth() + 1}月${e.getDate()}日为止`); }
   if (f.open_loop) meta.push('惦记着，会找机会问一句');
+  if (f.alf_quote) meta.push(`Alf 当时说：「${f.alf_quote}」`);
   if (f.quote) meta.push(`你当时说：「${f.quote}」`);
   if (!f.current) meta.push(f.superseded_by ? '已被新的说法替换' : f.past ? '日子已经过了' : '已忘掉');
   row.append(text, el('small', null, meta.join(' · ')));
@@ -1133,8 +1145,8 @@ async function savePref(key, value) {
   try {
     prefsNow = (await api('PATCH', '/api/prefs', { [key]: value })).prefs;
     toast('已保存');
-    // 改了信息来源就马上重新汇总一次，不等半小时。
-    if (key.startsWith('sources.') || key === 'news.topics') api('POST', '/api/jobs/sources/run').catch(() => {});
+    // 改了信息来源或所在地时区就马上重新汇总一次，不等半小时。
+    if (key.startsWith('sources.') || key === 'news.topics' || key.startsWith('location.')) api('POST', '/api/jobs/sources/run').catch(() => {});
     if (key.startsWith('hearing.')) setTimeout(loadHearing, 600);      // 端口开关要一点时间
   } catch (e) { toast(friendly(e)); }
   paintPrefs();
@@ -1146,6 +1158,9 @@ function paintPrefs() {
   $('styleHint').textContent = STYLE_HINTS[prefsNow['style.preset']] || '';
   $('styleName').value = prefsNow['style.user_name'] ?? '';
   $('styleExtra').value = prefsNow['style.extra'] ?? '';
+  $('locPlace').value = prefsNow['location.place'] ?? '';
+  $('locTz').value = prefsNow['location.tz'] ?? '';
+  $('locNotes').value = prefsNow['location.notes'] ?? '';
   $('checkEvery').value = String(prefsNow['reminders.check_every']);
   $('calendarLead').value = String(prefsNow['calendar.lead_minutes']);
   $('followupAfter').value = String(prefsNow['followup.after_minutes']);
@@ -1218,6 +1233,9 @@ document.querySelectorAll('[data-pref-time]').forEach((i) => { i.onchange = () =
 document.querySelectorAll('#stylePreset button').forEach((b) => { b.onclick = () => savePref('style.preset', b.dataset.value); });
 $('styleName').onchange = () => savePref('style.user_name', $('styleName').value);
 $('styleExtra').onchange = () => savePref('style.extra', $('styleExtra').value);
+$('locPlace').onchange = () => savePref('location.place', $('locPlace').value);
+$('locTz').onchange = () => savePref('location.tz', $('locTz').value);
+$('locNotes').onchange = () => savePref('location.notes', $('locNotes').value);
 $('checkEvery').onchange = () => savePref('reminders.check_every', Number($('checkEvery').value));
 $('calendarLead').onchange = () => savePref('calendar.lead_minutes', Number($('calendarLead').value));
 $('followupAfter').onchange = () => savePref('followup.after_minutes', Number($('followupAfter').value));

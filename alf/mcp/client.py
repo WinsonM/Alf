@@ -11,6 +11,7 @@ from typing import Any
 
 from mcp import Client, StdioServerParameters
 
+from alf import prefs
 from alf.config import ROOT, Settings
 
 log = logging.getLogger("alf.sources")
@@ -34,17 +35,34 @@ FEEDS = {
 }
 
 
+def server_names(current: dict) -> list[str]:
+    """聊天和实际调用共用启用条件。列举名字不构造进程配置，也不读取环境变量。"""
+    has_news = any(FEEDS.get(topic) for topic in current.get("news.topics", []))
+    names = [name for name in BUILTIN if current.get(f"sources.{name}", True) and (name != "news" or has_news)]
+    names.extend(extra["name"] for extra in current.get("mcp.servers", []))
+    return list(dict.fromkeys(names))
+
+
 def servers_for(cfg: Settings, current: dict) -> dict[str, StdioServerParameters]:
     feeds = [{"topic": topic, "source": name, "url": url}
              for topic in current.get("news.topics", []) for name, url in FEEDS.get(topic, [])]
-    env = {**os.environ, "ALF_TZ": cfg.tz.key, "ALF_NEWS_FEEDS": json.dumps(feeds, ensure_ascii=False)}
+    tz_key = prefs.active_tz(cfg, current).key
+    holidays_raw = str(current.get("location.holidays") or "").strip()
+    env = {
+        **os.environ,
+        "ALF_TZ": tz_key,
+        "ALF_NEWS_FEEDS": json.dumps(feeds, ensure_ascii=False),
+        **({"ALF_HOLIDAY_REGIONS": holidays_raw} if holidays_raw else {}),
+    }
     out = {}
-    for name, module in BUILTIN.items():
-        if current.get(f"sources.{name}", True) and (name != "news" or feeds):
-            out[name] = StdioServerParameters(command=sys.executable, args=["-m", module], env=env, cwd=str(ROOT))
-    for extra in current.get("mcp.servers", []):
-        out[extra["name"]] = StdioServerParameters(command=extra["command"], args=list(extra.get("args", [])),
-                                                   env={**os.environ, **extra.get("env", {})})
+    extras = {extra["name"]: extra for extra in current.get("mcp.servers", [])}
+    for name in server_names(current):
+        if name in extras:
+            extra = extras[name]
+            out[name] = StdioServerParameters(command=extra["command"], args=list(extra.get("args", [])),
+                                              env={**os.environ, **extra.get("env", {})})
+        else:
+            out[name] = StdioServerParameters(command=sys.executable, args=["-m", BUILTIN[name]], env=env, cwd=str(ROOT))
     return out
 
 

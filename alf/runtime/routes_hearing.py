@@ -26,9 +26,11 @@ def make_router(ctx: ServerContext) -> APIRouter:
     @router.get("/api/hearing")
     def hearing_status() -> dict:
         with ctx.lock:
+            current = prefs.load(ctx.conn, ctx.cfg)
+            now = datetime.now(prefs.active_tz(ctx.cfg, current))
             return {
-                "enabled": bool(prefs.load(ctx.conn, ctx.cfg).get("hearing.enabled", True)),
-                **hearing.status(ctx.conn, ctx.cfg, datetime.now(ctx.cfg.tz)),
+                "enabled": bool(current.get("hearing.enabled", True)),
+                **hearing.status(ctx.conn, ctx.cfg, now),
             }
 
     @router.get("/api/intake")

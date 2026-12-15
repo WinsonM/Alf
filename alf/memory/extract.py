@@ -6,7 +6,7 @@ import sqlite3
 from datetime import datetime
 
 from alf import prompts
-from alf.agenda import timeparse
+from alf.agenda import place, timeparse
 from alf.config import Settings
 from alf.models.decide import DecisionError, FACT_CATEGORIES
 from alf.models.llm import LLM, LLMError
@@ -66,6 +66,8 @@ def extract_from_turn(
     receipts: list[str],
     recent_lines: list[str],
     default_hour: int,
+    *,
+    side_out: dict | None = None,
 ) -> list[str]:
     """从用户刚发的一条消息里抽取长期记忆，返回需要单独补发给用户的回执行。"""
     told: list[str] = []
@@ -73,7 +75,6 @@ def extract_from_turn(
         return told
     settled = [Fact.from_row(r) for r in conn.execute("SELECT * FROM facts WHERE source_episode = ?", (episode,))]
     try:
-        said = timeparse.absolutize(turn.text, now)
         context = "\n".join(recent_lines[-4:]) or "（无）"
         data = llm.json(
             "memory.extract",
@@ -82,16 +83,21 @@ def extract_from_turn(
                 {
                     "role": "user",
                     "content": (
-                        f"今天：{now.year}年{now.month}月{now.day}日 周{timeparse.WEEKDAY_CN[now.weekday()]}\n\n"
+                        f"{place.date_header(now)}\n\n"
                         f"已有的主题：{'、'.join(name for name, _, _ in memory.topics()) or '（还没有）'}\n\n"
                         f"之前的对话（只用来理解指代，不要从这里提取）：\n{context}\n\n"
-                        f"助理本轮已经办的事：\n{chr(10).join(receipts) or '（无）'}\n\n要分析的消息：\n{said}"
+                        f"助理本轮已经办的事：\n{chr(10).join(receipts) or '（无）'}\n\n要分析的消息：\n{turn.text}"
                     ),
                 },
             ],
             max_tokens=500,
             temperature=0,
         )
+        if side_out is not None and isinstance(data, dict):
+            if isinstance(data.get("threads"), list):
+                side_out["threads"] = data["threads"]
+            if isinstance(data.get("relations"), list):
+                side_out["relations"] = data["relations"]
         unsure = turn.source == "voice" and (turn.asr_confidence or 0) < cfg.asr_low_confidence
         facts = data.get("facts")
         for item in (facts if isinstance(facts, list) else [])[:5]:
@@ -99,10 +105,9 @@ def extract_from_turn(
             if not text or len(text) > 200:
                 continue
             quote = clean(item.get("quote"), 120)
-            if not was_said(quote, turn.text, said):
+            if not was_said(quote, turn.text):
                 log.info("没有记（在他的话里找不到出处）：%s", text)
                 continue
-            text = timeparse.absolutize(text, now)
             if covered_by_pact(text, receipts):
                 log.info("没有记（约定已经管着这件事）：%s", text)
                 continue
@@ -119,6 +124,7 @@ def extract_from_turn(
                 continue
             category = item.get("category") if item.get("category") in EXTRACT_CATEGORIES else "other"
             happened = category == MOMENT
+            feeling = clean(item.get("feeling"), 40)
             result = memory.write(
                 text, category, now=int(now.timestamp()), source=turn.source,
                 attachment_id=turn.attachment_id, episode_id=episode,
@@ -126,6 +132,8 @@ def extract_from_turn(
                 topic=None if happened else topic, slot=None if happened else slot,
                 expires_at=None if happened else _expiry(item.get("until"), now, default_hour),
                 quote=quote, follow_up=item.get("follow_up") is True, importance=item.get("importance"),
+                ours=happened and item.get("ours") is True, alf_quote=item.get("alf_quote"),
+                feeling=feeling if happened and was_said(feeling, turn.text) else None,
                 scope=lessons.scope_of(item.get("scope")) if category == FEEDBACK else None,
                 settled=frozenset(f.id for f in settled),
             )

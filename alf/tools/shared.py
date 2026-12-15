@@ -8,13 +8,12 @@ from typing import Any, Protocol
 
 from alf.agenda import timeparse
 from alf.config import Settings
-from alf.memory import lessons
-from alf.memory.store import FEEDBACK, MOMENT, Memory, restates
-from alf.models.decide import FACT_CATEGORIES
+from alf.memory import lessons, store
+from alf.memory.store import FEEDBACK, Memory, restates
+from alf.models import decide
 from alf.models.llm import LLM
 
 LOOP_FLOOR = 0.5
-CHAT_CATEGORIES = (*FACT_CATEGORIES, FEEDBACK, MOMENT)
 TARGET_FLOOR = 0.3
 SETTING_FLOOR = 0.68
 HARD_FLOOR = 0.7
@@ -33,6 +32,12 @@ AGREE = re.compile(
 )
 
 
+def chat_categories() -> dict[str, str]:
+    """聊天可记的类别和模型所见的说明始终来自同一份定义。"""
+    keys = (*decide.FACT_CATEGORIES, FEEDBACK, store.MOMENT)
+    return {key: store.CATEGORY_LABELS.get(key, decide.FACT_CATEGORIES.get(key, key)) for key in keys}
+
+
 class ToolContext(Protocol):
     """工具处理器所依赖的公开运行时接口，避免直接穿透 ChatAgent 私有字段。"""
     conn: sqlite3.Connection
@@ -46,6 +51,7 @@ class ToolContext(Protocol):
 
     @property
     def outbox(self) -> Any: ...
+    def save_prefs(self, changes: dict) -> None: ...
     def previous_reply(self, episode: int) -> str: ...
     def embedder(self) -> Any: ...
 

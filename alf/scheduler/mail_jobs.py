@@ -5,7 +5,7 @@ import json
 import logging
 import re
 
-from alf import prompts
+from alf import prefs, prompts
 from alf.agenda import timeparse
 from alf.agenda.reminders import Reminder, Reminders, reminder_line
 from alf.channels.notify import notify_desktop
@@ -67,7 +67,7 @@ def deadline_reminder(ctx: JobContext, item: Item, digest: dict) -> Reminder | N
         return None
     lead = 1440 if hours > 36 else 120 if hours > 4 else 0
     title = "邮件：" + (digest.get("ask") or item.title)[:30]
-    return Reminders(ctx.conn, ctx.cfg.tz).add(title, due, now=int(ctx.now.timestamp()), lead_minutes=lead, source="email")
+    return Reminders(ctx.conn, prefs.active_tz(ctx.cfg, ctx.prefs)).add(title, due, now=int(ctx.now.timestamp()), lead_minutes=lead, source="email")
 
 
 def tier_of(
