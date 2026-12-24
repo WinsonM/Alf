@@ -23,16 +23,12 @@ from alf.text import chat_body, clean, json_dict
 from . import mail_jobs, proactive
 from .heartbeat import Job, JobContext
 from .mail_jobs import (
-    KIND_FLOOR as KIND_FLOOR,
-    LATER_FLOOR as LATER_FLOOR,
+    assess_email as assess_email,
     REPORT_DAYS as REPORT_DAYS,
     REPORT_LINES as REPORT_LINES,
-    SKIP_NET as SKIP_NET,
-    UNWANTED_FLOOR as UNWANTED_FLOOR,
     deadline_reminder as deadline_reminder,
     digest_email as digest_email,
     item_text as item_text,
-    judge as judge,
     mail_report_job as mail_report_job,
     reword as reword,
 )
@@ -46,13 +42,9 @@ MOMENTS_MIN_MESSAGES = 3
 MOMENTS_MAX_MESSAGES = 80
 
 
-def inbox_job(connector: Connector, *, triage: bool, threshold: float):
+def inbox_job(connector: Connector, *, triage: bool):
     # 通过本模块的 notify_desktop 转发，兼容测试中的 monkeypatch.setattr(jobs, "notify_desktop", ...)。
-    return mail_jobs.inbox_job(connector, triage=triage, threshold=threshold, desktop_notify=lambda *a: notify_desktop(*a))
-
-
-def tier_of(urgency: float | None, attention: float | None, category: str | None, threshold: float, wish: str | None = None) -> str:
-    return mail_jobs.tier_of(urgency, attention, category, threshold, wish)
+    return mail_jobs.inbox_job(connector, triage=triage, desktop_notify=lambda *a: notify_desktop(*a))
 
 
 def reminder_text(r: Reminder, late: bool) -> str:
@@ -64,6 +56,8 @@ def reminders_job(ctx: JobContext) -> str | None:
     reminders = Reminders(ctx.conn, prefs.active_tz(ctx.cfg, ctx.prefs))
     fired = 0
     for r in reminders.due_for_notification(ctx.now):
+        if r.source == "email" and prefs.in_quiet_hours(ctx.now, ctx.prefs):
+            continue
         late = (ctx.now - r.notify).total_seconds() > LATE_SECONDS
         if not reminders.claim(r, ctx.now):
             continue
@@ -389,7 +383,7 @@ def build_jobs(cfg: Settings, connectors: list[Connector], current: dict | None 
         jobs.append(Job("proactive", f"主动找你（{level.label}）", proactive.proactive_job, every=level.wake * 60))
     for c in connectors:
         triage = getattr(getattr(c, "cfg", None), "triage", True)
-        jobs.append(Job(c.name, c.label, inbox_job(c, triage=triage, threshold=p["email.threshold"]), every=p["email.every"]))
+        jobs.append(Job(c.name, c.label, inbox_job(c, triage=triage), every=p["email.every"]))
     if connectors and p.get("email.report", True):
         jobs.append(Job("mail_report", "每天的邮件汇总", mail_report_job, daily_at=prefs.hhmm(p.get("email.report_at", "18:00"))))
     return jobs

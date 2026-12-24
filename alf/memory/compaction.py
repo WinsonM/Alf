@@ -269,19 +269,25 @@ def maybe_compact_today(conn: sqlite3.Connection, llm, now: datetime, data_dir: 
         compact_day(conn, llm, day_str, now, data_dir, before_episode=hot_first["id"], min_rows=COMPACT_STEP_ROWS)
 
 
-def context_lines(conn: sqlite3.Connection, now: datetime, data_dir: Path) -> list[str]:
-    """拼出当前给模型看的短期/近期记忆（近 3 天详细日摘要 + 永久重大事件档案）。"""
+def recent_day_lines(conn: sqlite3.Connection, now: datetime) -> list[str]:
+    """聊天和主动搭话共用近期摘要，避免只记得旧安排，漏掉后来的结果。"""
     lines: list[str] = []
     cutoff_day = (now.date() - timedelta(days=RECENT_DAYS)).isoformat()
     recent_days = conn.execute(
         "SELECT period, summary FROM memory_compactions"
-        " WHERE level = 'day' AND period >= ? AND faded_at IS NULL ORDER BY period",
-        (cutoff_day,)).fetchall()
+        " WHERE level = 'day' AND period BETWEEN ? AND ? AND faded_at IS NULL ORDER BY period",
+        (cutoff_day, now.date().isoformat())).fetchall()
     if recent_days:
         lines += ["", "[近几天的对话摘要]（越近记得越细，用来接住前几天聊过的事）"]
         for r in recent_days:
             label = "今天早些时候" if r["period"] == now.date().isoformat() else r["period"]
             lines.append(f"· {label}：{r['summary']}")
+    return lines
+
+
+def context_lines(conn: sqlite3.Connection, now: datetime, data_dir: Path) -> list[str]:
+    """拼出当前给模型看的短期/近期记忆（近 3 天详细日摘要 + 永久重大事件档案）。"""
+    lines = recent_day_lines(conn, now)
     milestones = read_milestones(data_dir, limit=8)
     if milestones:
         lines += ["", "[永久记住的重大事件]（来自 milestones.md，一直记得）"] + [f"· {m}" for m in milestones]

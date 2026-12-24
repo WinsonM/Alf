@@ -1051,6 +1051,7 @@ def search_jsonl_logs(
     *,
     limit: int = 3,
     exclude_ids: set[int] | frozenset[int] = frozenset(),
+    role: str | None = None,
 ) -> list[dict[str, Any]]:
     """直接扫描 logs/*.jsonl 做词项匹配召回（作为 SQLite chunks/向量索引的兜底与补充）。"""
     logs_dir = memory_dir / "logs"
@@ -1073,7 +1074,7 @@ def search_jsonl_logs(
             except ValueError:
                 continue
             eid = item.get("id")
-            if eid in exclude_ids:
+            if eid in exclude_ids or (role is not None and item.get("role") != role):
                 continue
             txt = str(item.get("text") or "")
             t_tokens = set(tokens(txt))

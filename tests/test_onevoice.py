@@ -15,7 +15,7 @@ from alf.models.llm import LLMError
 from alf.memory.store import Memory, restates, same_matter
 from alf.agenda.reminders import same_title
 
-from .conftest import NOW, FakeLLM, Scripted
+from .conftest import NOW, FakeLLM, Scripted, route
 
 TS = int(NOW.timestamp())
 
@@ -227,7 +227,8 @@ def test_initial_agent_context_can_resolve_a_pact_invocation(make_chat, conn):
 
 
 def test_what_it_says_about_itself_in_a_direct_reply_is_kept_by_the_program(make_chat, conn):
-    fake = FakeLLM("老爵士吧，写代码的时候放着不吵", "还是老爵士")
+    fake = FakeLLM("老爵士吧，写代码的时候放着不吵", "还是老爵士",
+                   judgments={"route": [route(about_alf=True)], "self": [{"kind": "self", "quote": "老爵士吧，写代码的时候放着不吵"}]})
     agent = make_chat(fake)
     agent.handle(Turn("你喜欢听什么歌"))
     [note] = persona.notes(conn)

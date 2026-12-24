@@ -1,25 +1,16 @@
-"""Decision layer on Jev (TypeSafe's System One model).
-
-Jev never writes text. Every question here is a Choice or Noul over options that
-code has already prepared, and every string Alf stores or shows comes from code.
-Instructions are in English because Jev 1.13 is English-optimised; the user's
-Chinese stays untouched inside `state`.
-"""
+"""按任务使用独立的 DeepSeek Flash 判断提示词。模型只给判断，程序验证结果并执行。"""
 from __future__ import annotations
 
 import json
-import logging
-import os
 import re
 import sqlite3
 import time
 from dataclasses import dataclass
 from typing import Any, Protocol
 
+from alf import prompts
 from alf.text import tokens
-from .llm import LLMError, record_model_call, strip_json_fence
-
-log = logging.getLogger("alf.decide")
+from .llm import LLMError, judge_backend, record_model_call, strip_json_fence
 
 NONE = "none"
 
@@ -47,13 +38,13 @@ FACT_CATEGORIES = {
 }
 RELATIONS = {
     "duplicate": "The new statement says the same thing as the existing note; nothing new.",
-    "updates": "Both are about the same attribute of the same person or thing, and the new statement changes it, so the existing note is now outdated.",
-    "unrelated": "They are about different things, or the new statement adds compatible information without making the existing note outdated. "
+    "updates": "Both are about the same attribute of the same person or thing, and the new statement changes it or restates the entire previous value plus a new detail, making the earlier version incomplete.",
+    "unrelated": "They are about different things, or the new statement ONLY adds compatible information without restating the old value. "
                  "A statement that adds another item alongside the existing one (also / too / 还 / 也 / 另外) leaves the existing note true.",
 }
 RELATE_TASK = "Compare the new statement in the state with this existing memory note."
 
-# 邮件分诊。类别的中文名只用于显示；发给 Jev 的描述保持英文（Jev 1.13 对英文最准）。
+# 邮件归档标签。英文描述兼容旧版评测题，标签不参与播报决策。
 INBOX_CATEGORIES = {
     "personal": "Written by a real person to the user personally: family, friends, classmates, colleagues, a supervisor or tutor.",
     "study_work": "From the user's university, course, employer or a job application: announcements, assignments, grades, interviews, offers.",
@@ -77,7 +68,7 @@ def noul(instructions: str, true: str | None = None, false: str | None = None) -
 
 
 def pick(instructions: str, options: dict[str, Any], none_description: str) -> dict:
-    """Choice over code-prepared candidates plus an explicit way out, so Jev is never forced to pick."""
+    """Choice over code-prepared candidates plus an explicit way out, so the judge is never forced to pick."""
     return choice(instructions, options | {NONE: none_description})
 
 
@@ -97,8 +88,7 @@ def route_questions() -> dict[str, dict]:
 
 
 def same_note_question() -> dict:
-    """改正一条记忆之前的守门问题。实测（2026-11-16，16 对样本）Jev 在这个问题上把两类情况完全分开：
-    同一件事的修订给 0.56–0.93，不相干的覆盖给 0.04 以下。"""
+    """同一条记忆的修订须通过第二次独立核实。"""
     return noul(
         "The proposed text is a corrected, updated or expanded version of the existing memory note: "
         "both are about the same subject and the same attribute of it.",
@@ -217,13 +207,7 @@ _OWN_RULES = (" The user's own standing instructions come first: if one of `user
 
 
 def inbox_questions(rules: bool = False, earlier: dict[str, tuple[str, str]] | None = None) -> dict[str, dict]:
-    """一封新邮件值不值得打扰用户。邮件内容是别人写的，所以它只能影响这几个答案，不能触发任何动作。
-
-    rules=True：状态里带着他专门给邮件定的规矩（user_instructions_about_email）。"要不要立刻说"写明以规矩为准，
-    另加一问"他是不是说过这类信根本不用告诉他"。"值不值得看"那一问不动——它问的是信本身，不是他想不想听。
-    earlier：他表过态的以前那几封信 {编号: (发件人, 主题)}。每封各问一句"新来的这封和它是不是同一类"；
-    是不是同一类由 Jev 判断，是的话怎么办由程序照他当时说的定（见 jobs.judge）。
-    """
+    """仅用于 evals 复测旧版邮件题。收信任务直接使用主模型的播报决定。"""
     own = _OWN_RULES if rules else ""
     questions = {
         "needs_attention": noul(
@@ -254,7 +238,7 @@ def inbox_questions(rules: bool = False, earlier: dict[str, tuple[str, str]] | N
 
 
 def same_kind_question(sender: str, subject: str) -> dict:
-    """新来的这封信，和他以前表过态的某一封是不是同一类。门槛和实测分数见 jobs.py 的 KIND_FLOOR。"""
+    """新来的这封信，和他以前表过态的某一封是不是同一类。"""
     return noul(
         "This new email is the same kind of email as an earlier one the user commented on. The same kind means: it comes "
         "from the same sender or organisation AND is the same sort of message - another monthly statement, another notice "
@@ -269,7 +253,7 @@ def same_kind_question(sender: str, subject: str) -> dict:
 
 
 def unwanted_question() -> dict:
-    """他有没有定过规矩，说这类信根本不用告诉他（连汇总里也不用提）。门槛和实测分数见 jobs.py 的 UNWANTED_FLOOR。"""
+    """他有没有定过规矩，说这类信根本不用告诉他（连汇总里也不用提）。"""
     return noul(
         "Compare this email with each of `user_instructions_about_email`. Is there an instruction of the form 'do not "
         "tell me about X' where this email is plainly an X? Both parts must hold: the instruction says not to tell him "
@@ -393,7 +377,8 @@ def searched_question() -> dict:
     """回复发出之前：这句话是不是在说"我刚上网查过"。这一轮没查却这么说，等于拿印象冒充查到的。门槛见 chat.py 的 SEARCH_SAID_FLOOR。"""
     return noul(
         "In this reply the assistant says or implies that it has just looked something up online for this message - it "
-        "searched, checked the news, the weather, a website or 'the internet' - and reports what it found.",
+        "searched, checked the news, the weather, a website or 'the internet' - and reports what it found. "
+        "When checked_local_chat_history is true, generic checking of past messages refers to local recall.",
         true="Yes: the reply presents information as something it just looked up online.",
         false="No: it only chats, answers from what it already knows, hedges that it is not sure, says it cannot look "
               "things up or will do so later, or talks about checking its own reminders, memory, calendar or email.",
@@ -472,70 +457,23 @@ def agreed_to_change_question() -> dict:
 @dataclass
 class Answer:
     choice: str | None = None
-    confidence: float = 0.0     # Choice: Jev's confidence; Noul: max(p, 1 - p)
+    confidence: float = 0.0     # Choice: model confidence; Noul: max(p, 1 - p)
     probabilities: dict[str, float] | None = None
     noul: float | None = None   # Noul: P(yes)
 
 
 class DecisionError(RuntimeError):
-    """Jev could not answer. The message is user-facing."""
+    """The judge could not answer. The message is user-facing."""
 
 
 class Backend(Protocol):
     name: str
 
-    def system_one(self, state: Any, questions: dict[str, dict]) -> tuple[dict[str, Answer], dict]: ...
-
-
-class JevBackend:
-    name = "jev"
-
-    def __init__(self, client=None) -> None:
-        if client is None:
-            from typesafe_sdk import TypeSafeClient  # imported lazily: tests and --offline need no key
-
-            client = TypeSafeClient()  # reads TYPESAFE_API_KEY / TYPESAFE_DEFAULT_MODEL / TYPESAFE_BASE_URL
-        self._client = client
-
-    def system_one(self, state, questions):
-        from typesafe_sdk import (
-            TypeSafeAPIConnectionError,
-            TypeSafeAuthenticationError,
-            TypeSafeError,
-            TypeSafeRateLimitError,
-            TypeSafeUnprocessableEntityError,
-        )
-
-        try:
-            resp = self._client.system_one(state=state, questions=questions)
-        except TypeSafeAuthenticationError as e:
-            raise DecisionError("Jev API key 无效，检查 .env 里的 TYPESAFE_API_KEY") from e
-        except TypeSafeRateLimitError as e:
-            raise DecisionError("Jev 限流了，稍后再试") from e
-        except TypeSafeUnprocessableEntityError as e:
-            raise DecisionError(f"Jev 拒绝了请求格式：{e}") from e
-        except TypeSafeAPIConnectionError as e:
-            raise DecisionError("连不上 Jev（网络或超时）") from e
-        except TypeSafeError as e:
-            raise DecisionError(f"Jev 调用失败：{e}") from e
-        answers: dict[str, Answer] = {}
-        for name, a in resp.answers.items():
-            if getattr(a, "noul", None) is not None:
-                answers[name] = Answer(noul=a.noul, confidence=max(a.noul, 1 - a.noul))
-            else:
-                answers[name] = Answer(choice=a.choice, confidence=a.confidence, probabilities=dict(a.probabilities))
-        usage = {"model": resp.model}
-        if resp.usage:
-            usage |= {"input_tokens": resp.usage.input_tokens, "output_tokens": resp.usage.output_tokens}
-        return answers, usage
+    def decide(self, purpose: str, state: Any, questions: dict[str, dict]) -> tuple[dict[str, Answer], dict]: ...
 
 
 class OfflineBackend:
-    """Keyword rules standing in for Jev, so the CLI and tests run without a key.
-
-    It only exercises the plumbing. Routing and memory quality must be measured on
-    Jev itself with `python -m evals.run`.
-    """
+    """仅用于离线试流程，不调用任何外部模型。"""
 
     name = "offline"
     _INTENT_RULES = [
@@ -558,7 +496,7 @@ class OfflineBackend:
         ("study_work", r"作业|课程|考试|assignment|course|exam|canvas"),
     ]
 
-    def system_one(self, state, questions):
+    def decide(self, purpose, state, questions):
         text = state if isinstance(state, str) else " ".join(map(str, state.values()))
         return {name: self._answer(name, q, text) for name, q in questions.items()}, {"model": "offline"}
 
@@ -585,100 +523,120 @@ class OfflineBackend:
 
 
 class UnconfiguredBackend:
-    """没填 Jev key 时的占位。常驻服务照常启动（提醒照发、网页照开），只是需要判断的事会如实说做不了。"""
+    """服务仍可运行，本地提醒和网页不依赖模型。"""
 
     name = "unconfigured"
 
-    def system_one(self, state, questions):
-        raise DecisionError("还没配置 Jev：在 .env 里填 TYPESAFE_API_KEY，然后重启 Alf")
+    def decide(self, purpose, state, questions):
+        raise DecisionError("还没配置 DeepSeek：请在设置里填写 DEEPSEEK_API_KEY 并重启 Alf")
+
+
+# 这些操作有专用的固定格式，所有核验项都成立才允许执行。
+_AUTH_FIELDS = {
+    "chat.confirm_send": {"send_now"},
+    "chat.move": {"requested", "matches"},
+}
+
+
+def _prompt(purpose: str, questions: dict[str, dict]) -> str:
+    # 指令只来自本地文件。动态问题里可能含有原话、邮件或用户规则，只进 user 消息。
+    sections = prompts.sections("decisions")
+    names = ["common", purpose]
+    if purpose == "chat.selfcheck":
+        names += ["check." + key for key in questions]
+    elif purpose == "chat.afterthoughts":
+        names += list(dict.fromkeys("after." + key.partition("_")[0] for key in questions))
+    elif purpose == "proactive.gate" and "repeat" in questions:
+        names.append("proactive.repeat")
+    if not questions or not all(sections.get(name) for name in names):
+        raise DecisionError(f"判断任务 {purpose} 缺少提示词或问题")
+    parts = [sections[name] for name in names]
+    if purpose not in _AUTH_FIELDS:
+        fields = []
+        for key, question in questions.items():
+            if question["type"] == "choice":
+                spec = '对象，包含 choice（criteria 中的一个键）与 confidence（0 到 1 的数字）'
+            elif key == "welcome":
+                spec = '0 到 1 的数字'
+            else:
+                spec = '布尔值 true 或 false'
+            fields.append(f'- "{key}"：{spec}')
+        parts.append("直接输出一层 JSON，以下键全部必填，不能嵌套在 answers 中。布尔值回答题面，不输出概率。\n" + "\n".join(fields))
+    return "\n\n".join(parts)
+
+
+def _number(value) -> float:
+    if type(value) not in (float, int) or not 0 <= value <= 1:
+        raise ValueError("无效的判断分数")
+    return float(value)
+
+
+def _unique_fields(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("判断结果有重复的键")
+    return obj
+
+
+def _decode(content: str, purpose: str, questions: dict[str, dict]) -> dict[str, Answer]:
+    raw = json.loads(strip_json_fence(content), object_pairs_hook=_unique_fields)
+    auth = _AUTH_FIELDS.get(purpose)
+    if not isinstance(raw, dict) or set(raw) != (auth or set(questions)):
+        raise ValueError("判断字段不匹配")
+    if auth:
+        if len(questions) != 1 or any(type(v) is not bool for v in raw.values()):
+            raise ValueError("各项授权必须明确返回布尔值")
+        return {next(iter(questions)): Answer(noul=float(all(raw.values())), confidence=1.0)}
+    result = {}
+    for key, q in questions.items():
+        value = raw[key]
+        if q["type"] == "choice":
+            if not isinstance(value, dict) or set(value) != {"choice", "confidence"}:
+                raise ValueError("无效的选项格式")
+            label = value["choice"]
+            if label not in q["criteria"]:
+                raise ValueError("未知选项")
+            confidence = _number(value["confidence"])
+            result[key] = Answer(choice=label, confidence=confidence, probabilities={label: confidence})
+        else:
+            if key == "welcome":
+                score = _number(value)
+            elif type(value) is bool:
+                # 既有业务层读取 0/1 分值，保留接口，不让模型猜授权概率。
+                score = float(value)
+            else:
+                raise ValueError("必须明确返回布尔值")
+            result[key] = Answer(noul=score, confidence=max(score, 1 - score))
+    return result
 
 
 class LLMDecisionBackend:
-    """没配置 Jev 时，同样的选择题交给生成式模型来答。
-
-    问题和选项的格式跟发给 Jev 的完全一样，所以上层代码不用关心是谁答的。差别在于这里的
-    confidence 是模型自己报的数，不像 Jev 那样经过校准，只能粗略参考。
-    """
-
-    INSTRUCTIONS = (
-        "You answer closed questions about the given state. Reply with a JSON object only, shaped as "
-        '{"answers": {"<question name>": {"choice": "<one of the option labels>", "confidence": <0-1>}}} '
-        'for questions of type "choice", and {"noul": <probability 0-1 that the statement is true>} for type "noul". '
-        "Use only the provided option labels. Answer every question."
-    )
+    """独立的无工具判断，不携带人设、执行权限或主对话上下文。"""
 
     def __init__(self, llm_backend):
         self._llm = llm_backend
-        self.name = llm_backend.name
+        self.name = llm_backend.model
 
-    def system_one(self, state, questions):
-        payload = json.dumps({"state": state, "questions": questions}, ensure_ascii=False)
-        messages = [{"role": "system", "content": self.INSTRUCTIONS}, {"role": "user", "content": payload}]
+    def decide(self, purpose, state, questions):
+        material = state if purpose in _AUTH_FIELDS else {"state": state, "questions": questions}
         try:
-            reply = self._llm.complete(messages, json_mode=True, max_tokens=600, temperature=0)
-            raw = json.loads(strip_json_fence(reply.content))["answers"]
-        except LLMError as e:
-            raise DecisionError(str(e)) from e
-        except (ValueError, KeyError, TypeError) as e:
-            raise DecisionError("模型没有按格式回答选择题") from e
-        answers: dict[str, Answer] = {}
-        for name, q in questions.items():
-            a = raw.get(name) if isinstance(raw, dict) else None
-            try:
-                if q["type"] == "noul":
-                    p = min(max(float(a["noul"]), 0.0), 1.0)
-                    answers[name] = Answer(noul=p, confidence=max(p, 1 - p))
-                else:
-                    label = a["choice"]
-                    if label not in q["criteria"]:
-                        raise KeyError(label)
-                    conf = min(max(float(a.get("confidence", 0.8)), 0.0), 1.0)
-                    answers[name] = Answer(choice=label, confidence=conf, probabilities={label: conf})
-            except (KeyError, TypeError, ValueError) as e:
-                raise DecisionError(f"模型对「{name}」的回答不在给定选项里") from e
-        return answers, reply.usage
+            system = _prompt(purpose, questions)
+            reply = self._llm.complete([
+                {"role": "system", "content": system},
+                {"role": "user", "content": json.dumps(material, ensure_ascii=False)},
+            ], json_mode=True, max_tokens=min(2048, 100 + 45 * len(questions)), temperature=0)
+            return _decode(reply.content, purpose, questions), reply.usage
+        except (LLMError, OSError) as exc:
+            raise DecisionError(str(exc)) from exc
+        except (ValueError, TypeError, KeyError, AttributeError) as exc:
+            raise DecisionError(f"{purpose} 的判断结果格式无效") from exc
 
 
-class FallbackBackend:
-    """主判断后端（Jev）遇到地区限制（451）、断网或限流时，自动无缝降级到生成式模型（如 DeepSeek）代答。
-
-    遇到地区拦截（451）或 key 失效时进入冷却窗口，避免每条消息都白等一次失败请求；
-    冷却过后会自动再试主后端（比如重新开代理或回到海外后自动恢复）。
-    """
-
-    COOLDOWN_SECONDS = 600.0
-
-    def __init__(self, primary: Backend, fallback: Backend, *, clock=time.monotonic, cooldown: float = COOLDOWN_SECONDS):
-        self._primary = primary
-        self._fallback = fallback
-        self._clock = clock
-        self._cooldown = cooldown
-        self._skip_until = 0.0
-        self.name = f"{primary.name}->{fallback.name}"
-
-    def system_one(self, state, questions):
-        now = self._clock()
-        if now >= self._skip_until:
-            try:
-                return self._primary.system_one(state, questions)
-            except DecisionError as e:
-                msg = str(e)
-                if "451" in msg or "not available in your region" in msg.lower() or "key 无效" in msg:
-                    self._skip_until = now + self._cooldown
-                log.warning("主判断模型 %s 不可用（%s），自动降级由 %s 代答", self._primary.name, msg[:120], self._fallback.name)
-        return self._fallback.system_one(state, questions)
-
-
-def make_backend(offline: bool, llm_backend=None) -> Backend:
-    """Jev 优先，但有生成式模型时挂上自动降级（遇 451/网络失败切 DeepSeek）；没有 Jev key 时直接由生成式模型代答。"""
+def make_backend(offline: bool, llm_backend=None, *, cfg=None) -> Backend:
     if offline:
         return OfflineBackend()
-    if os.getenv("TYPESAFE_API_KEY"):
-        primary = JevBackend()
-        return FallbackBackend(primary, LLMDecisionBackend(llm_backend)) if llm_backend is not None else primary
-    if llm_backend is not None:
-        return LLMDecisionBackend(llm_backend)
-    return UnconfiguredBackend()
+    backend = judge_backend(cfg, llm_backend) if cfg is not None else llm_backend
+    return LLMDecisionBackend(backend) if backend else UnconfiguredBackend()
 
 
 def _certain(label: str, labels: list[str]) -> Answer:
@@ -698,7 +656,7 @@ class Decider:
         usage: dict = {}
         ok, error = False, None
         try:
-            answers, usage = self.backend.system_one(state, questions)
+            answers, usage = self.backend.decide(purpose, state, questions)
             ok = True
             return answers
         except Exception as e:
@@ -710,4 +668,5 @@ class Decider:
                 int((time.monotonic() - started) * 1000), ok, error,
                 input_tokens=usage.get("input_tokens"),
                 output_tokens=usage.get("output_tokens"),
+                cached_tokens=usage.get("cached_tokens"),
             )

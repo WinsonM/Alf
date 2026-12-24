@@ -22,13 +22,12 @@ if TYPE_CHECKING:
     from .server import ServerContext
 
 MAIL_KEYS = tuple(f"ALF_{name.upper()}_{part}" for name in MAIL_PROVIDERS for part in ("USER", "PASSWORD"))
-SECRET_KEYS = ("DEEPSEEK_API_KEY", "TYPESAFE_API_KEY", *(k for k in MAIL_KEYS if k.endswith("PASSWORD")))
-ENV_KEYS = ("DEEPSEEK_API_KEY", "TYPESAFE_API_KEY", "ALF_IMESSAGE_OWNER", *MAIL_KEYS)
+SECRET_KEYS = ("DEEPSEEK_API_KEY", *(k for k in MAIL_KEYS if k.endswith("PASSWORD")))
+ENV_KEYS = ("DEEPSEEK_API_KEY", "ALF_IMESSAGE_OWNER", *MAIL_KEYS)
 
 
 class SetupIn(BaseModel):
     DEEPSEEK_API_KEY: str | None = Field(default=None, max_length=300)
-    TYPESAFE_API_KEY: str | None = Field(default=None, max_length=300)
     ALF_IMESSAGE_OWNER: str | None = Field(default=None, max_length=300)
     ALF_GMAIL_USER: str | None = Field(default=None, max_length=200)
     ALF_GMAIL_PASSWORD: str | None = Field(default=None, max_length=200)

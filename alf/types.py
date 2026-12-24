@@ -74,6 +74,7 @@ class Changes:
     issues: list[ToolIssue] = field(default_factory=list)
     searches: int = 0
     exhausted: bool = False
+    checking_source: bool = False
 
     def note(self, line: str, *, show: bool = True, reminder: Any = None) -> None:
         self.done.append(Done(line, show, reminder))

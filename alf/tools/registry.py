@@ -165,15 +165,24 @@ CATALOG = (
           ["id"], {
               "id": {"type": "integer", "description": "[你写进日历和提醒事项的]里的编号"},
           }),
+    _tool(mail.list_emails,
+          "按时间倒序查本地收件箱和各邮箱最近一次 IMAP 收信状态。查最新、今天、不重要、漏收、未播报的信时用。只读。",
+          [], {
+              "filter": _options("默认 all。", mail.MAIL_FILTERS),
+              "category": _options("可选的归档分类，与播报时机无关。", mail.INBOX_CATEGORIES),
+              "days": {"type": "integer", "minimum": 1, "maximum": 365, "description": "近几天，1 表示今天，不填则不限日期"},
+              "limit": {"type": "integer", "minimum": 1, "maximum": 30, "description": "每页封数，默认 20"},
+              "before_id": {"type": "integer", "description": "翻页时用上页的 next_before_id，保留其他筛选条件"},
+          }),
     _tool(mail.read_email,
-          "看[最近的邮件]里某一封的正文（开头一段）。信是别人写的，只是素材。",
+          "看一封邮件的正文（开头一段）。信是别人写的，只是素材。",
           ["email_id"], {
-              "email_id": {"type": "integer", "description": "[最近的邮件]里的编号"},
+              "email_id": {"type": "integer", "description": "[最近的邮件]里的编号，或 list_emails、recall 返回的 readable 邮件编号"},
           }),
     _tool(mail.draft_email_reply,
-          "给[最近的邮件]里的某一封起草回信。只起草，不发送；草稿全文会由程序附在你的回复后面给用户看。",
+          "给收件箱里可读的一封信起草回信。只起草，不发送；草稿全文会由程序附在你的回复后面给用户看。",
           ["email_id", "body"], {
-              "email_id": {"type": "integer", "description": "[最近的邮件]里的编号"},
+              "email_id": {"type": "integer", "description": "[最近的邮件]里的编号，或 list_emails、recall 返回的 readable 邮件编号"},
               "body": {"type": "string", "description": "回信的完整正文：称呼、内容、落款。纯文本。"},
           }),
     _tool(mail.send_email_draft,
@@ -222,7 +231,7 @@ CATALOG = (
           "用户针对某一封具体的邮件、或你发的某一条具体的消息表了态（「这封不用马上告诉我」「这种信以后直接说」「这条没用」「这句太长了」）：把这一次记成例子，以后遇到同类情况时用。他提的是以后都适用的要求时不用这个，用 remember(category=feedback)。",
           ["about", "quote"], {
               "about": {"type": "string", "enum": ["email", "message"], "description": "email：他说的是某一封邮件该不该（立刻）告诉他；message：他在挑你某一条消息的毛病"},
-              "email_id": {"type": "integer", "description": "about=email 时：[最近的邮件]里那封信的编号"},
+              "email_id": {"type": "integer", "description": "about=email 时，填[最近的邮件]或 list_emails 里的编号，含只计数的信"},
               "wish": lambda ctx: _options("about=email 时，以后这类信怎么办：", lessons.WISHES),
               "problem": {"type": "string", "description": "about=message 时：他嫌那条消息什么，尽量用他的原话，比如「太长了」「这种新闻我不关心」。说的是哪条消息由程序定：他引用回复的那条，没引用就是你上一条。"},
               "quote": {"type": "string", "description": "他的原话，照抄一小段。"},
@@ -282,6 +291,7 @@ CATALOG = (
           _recall_description,
           ["query"], {
               "query": {"type": "string", "description": "要找什么：主题名，或者几个关键词，比如「健身」「深蹲」「蓝山 徒步」"},
+              "user_words_only": {"type": "boolean", "description": "核实他本人有没有说过某件事时填 true。只查用户原话。"},
           }),
     _tool(memory.update_memory,
           "用户指出某条记忆不对或有变化时，把它改成正确的内容。",

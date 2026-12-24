@@ -197,9 +197,10 @@ def test_it_can_be_switched_off_and_a_failed_lookup_is_reported_as_such(make_cha
 def test_what_the_web_says_can_time_a_reminder_but_whatever_it_stores_is_shown(make_chat, conn):
     fake = FakeLLM([("web_search", {"question": "某电影明天几点开场"})], found("明晚七点半开场，片长两小时。"),
                    [("create_reminder", {"title": "看电影", "time_text": "明晚七点半"}),
-                    ("remember", {"text": "喜欢看科幻片", "category": "preference"})], "明晚七点半开场，到点叫你")
+                    ("remember", {"text": "喜欢看科幻片", "category": "preference"})], "明晚七点半开场，到点叫你",
+                   judgments={"evidence": [{"act": "statement", "verdict": "supported", "quote": "我喜欢看科幻片"}]})
     agent = make_chat(fake, judge(said=0.1))                                           # 七点半他没说过：出处是刚查到的
-    reply = agent.handle(Turn("查一下那部电影明天几点开场，到时候提醒我"))
+    reply = agent.handle(Turn("我喜欢看科幻片，查一下那部电影明天几点开场，到时候提醒我"))
     [r] = agent.reminders.pending()
     assert r.due == NOW.replace(hour=19, minute=30) + timedelta(days=1)
     assert reply.text == "明晚七点半开场，到点叫你\n📝 记下了：喜欢看科幻片"            # 平时新记的事不出声；这一轮看过网页，要给他看

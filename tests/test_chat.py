@@ -43,7 +43,7 @@ def test_model_sees_time_reminders_memory_and_the_message(make_chat):
     assert request["messages"][0] == {"role": "system", "content": chat.system_prompt()}
     assert [t["function"]["name"] for t in request["tools"]] == [
         "create_reminder", "update_reminder", "cancel_reminder", "add_calendar_event", "add_apple_reminder", "undo_apple_item",
-        "read_email", "draft_email_reply", "discard_email_draft", "remember",
+        "list_emails", "read_email", "draft_email_reply", "discard_email_draft", "remember",
             "change_setting", "update_location", "note_correction", "settle_rule_proposal",
             "note_about_self", "withdraw_impression", "make_pact", "settle_pact", "web_search", "recall", "update_memory", "forget_memory", "run_python", "run_shell", "mcp_call"]
     assert fake.context() == "\n".join([
@@ -184,6 +184,7 @@ def test_facts_mentioned_in_passing_are_stored_after_the_reply_is_out(make_chat,
     assert extract[1]["content"].endswith("要分析的消息：\n我下个月搬到 Glebe 了，带着我的猫年糕")
     calls = conn.execute("SELECT purpose, model, input_tokens, cached_tokens, ok FROM model_calls ORDER BY id").fetchall()
     assert [tuple(c) for c in calls] == [
+        ("judge.route", "fake-model", 100, 60, 1),
         ("chat", "fake-model", 100, 60, 1), ("memory.extract", "fake-model", 100, 60, 1),
         ("chat.afterthoughts", "scripted", 10, None, 1),
     ]
@@ -326,7 +327,7 @@ def test_mentioning_something_done_earlier_is_not_a_claim(make_chat):
     assert list(questions) == ["claim", "accepted"]
 
     class Down(Scripted):
-        def system_one(self, state, questions):
+        def decide(self, purpose, state, questions):
             raise DecisionError("Jev 限流了，稍后再试")
 
     fake = FakeLLM("记下了", "其实还没记，你再说一遍具体数字？")      # 判断不了时按字面当作声称，宁可多核对一次
@@ -428,18 +429,18 @@ def test_a_lead_that_puts_the_alert_in_the_past_is_refused(make_chat):
     assert agent.reminders.pending()[0].lead_minutes == 0
 
 
-def test_guard_falls_back_to_shared_wording_when_the_judge_is_down(make_chat, conn):
+def test_guard_refuses_shared_wording_when_the_judge_is_down(make_chat, conn):
     from alf.models.decide import DecisionError
 
     class Down:
         name = "down"
 
-        def system_one(self, state, questions):
+        def decide(self, purpose, state, questions):
             raise DecisionError("Jev 限流了，稍后再试")
 
     agent = make_chat(FakeLLM(), backend=Down())
     conn.execute("INSERT INTO facts(category, text, valid_from, recorded_at) VALUES ('location', '住在 Glebe', 0, 0), ('other', '周三去看牙医', 0, 0)")
-    assert agent.memory.same_note(1, "住在 Newtown") is True
+    assert agent.memory.same_note(1, "住在 Newtown") is False
     assert agent.memory.same_note(2, "对花生过敏") is False
     assert agent.memory.same_note(99, "x") is None
 

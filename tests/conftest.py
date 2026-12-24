@@ -37,7 +37,7 @@ class Scripted:
         self.rules = rules
         self.calls = []
 
-    def system_one(self, state, questions):
+    def decide(self, purpose, state, questions):
         self.calls.append((state, questions))
         out = {}
         for name, q in questions.items():
@@ -79,16 +79,35 @@ def make_agent(conn, cfg):
     return make
 
 
+def route(*rules, lookup=None, dispute=False, about_alf=False, scope=None):
+    scope = scope or ("history" if lookup is not None else "other")
+    return {"scope": scope, "rules": list(rules), "lookup": lookup, "dispute": dispute, "about_alf": about_alf}
+
+
 class FakeLLM:
     """按同一份剧本返回工具请求、用户可见回复或错误。JSON 辅助调用有独立剧本。"""
 
     name, model = "fake", "fake-model"
 
-    def __init__(self, *chat, facts=()):
+    def __init__(self, *chat, facts=(), judgments=None):
+        self.judgments = {k: list(v) for k, v in (judgments or {}).items()}
+        self.judge_requests = []
         self.script, self.extractions, self.requests, self.events = list(chat), list(facts), [], []
 
     def complete(self, messages, *, tools=None, json_mode=False, max_tokens=1024, temperature=None, presence_penalty=None):
         usage = {"model": self.model, "input_tokens": 100, "output_tokens": 10, "cached_tokens": 60}
+        if json_mode and messages:
+            defaults = {"route": route(), "sharing": {"topic": None}, "self": {"quote": None},
+                        "evidence": {"verdict": "unsupported", "quote": ""}}
+            for task, neutral in defaults.items():
+                if messages[0]["content"] != prompts.text("judge_" + task):
+                    continue
+                self.judge_requests.append((task, messages, tools))
+                items = self.judgments.get(task)
+                item = items.pop(0) if items else neutral
+                if isinstance(item, Exception):
+                    raise item
+                return LLMReply(content=json.dumps(item, ensure_ascii=False), usage=usage)
         self.requests.append({
             "messages": [dict(m) for m in messages],
             "tools": tools,

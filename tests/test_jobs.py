@@ -1,3 +1,4 @@
+import json
 from dataclasses import replace
 from datetime import timedelta
 
@@ -7,11 +8,12 @@ from alf.scheduler import jobs
 from alf.storage import timeline
 from alf.config import EmailConfig
 from alf.connectors import Item
-from alf.models.decide import Decider, DecisionError
+from alf.models.decide import Decider
+from alf.models.llm import LLM, LLMError
 from alf.scheduler.heartbeat import JobContext
 from alf.agenda.reminders import Reminders
 
-from .conftest import NOW, TZ, Scripted
+from .conftest import NOW, TZ, FakeLLM, Scripted
 
 
 @pytest.fixture(autouse=True)
@@ -21,8 +23,8 @@ def no_desktop_notifications(monkeypatch):
     return sent
 
 
-def ctx_for(conn, cfg, backend=None, cursor=None, now=NOW):
-    return JobContext(conn, cfg, now, Decider(backend or Scripted(), conn), cursor)
+def ctx_for(conn, cfg, backend=None, cursor=None, now=NOW, fake=None):
+    return JobContext(conn, cfg, now, Decider(backend or Scripted(), conn), cursor, llm=LLM(fake, conn) if fake else None)
 
 
 def texts(conn):
@@ -52,6 +54,17 @@ def test_briefing_lists_what_is_left_today_and_stays_quiet_otherwise(conn, cfg):
     assert texts(conn) == [("briefing", "今天还有 1 个安排：\n  #2  今天 9月22日（周二）15:00  开会")]
 
 
+def test_quiet_hours_defer_only_automatic_mail_reminders(conn, cfg):
+    reminders = Reminders(conn, TZ)
+    night = NOW.replace(hour=7)
+    reminders.add("手动提醒", night, now=0)
+    reminders.add("自动提醒", night + timedelta(hours=2), lead_minutes=120, now=0, source="email")
+    assert jobs.reminders_job(ctx_for(conn, cfg, now=night)) == "发出 1 条提醒"
+    assert "手动提醒" in texts(conn)[0][1]
+    assert jobs.reminders_job(ctx_for(conn, cfg, now=night.replace(hour=8))) == "发出 1 条提醒"
+    assert "自动提醒" in texts(conn)[1][1]
+
+
 class FakeConnector:
     name, label, every = "email", "邮箱", 300
 
@@ -67,66 +80,57 @@ def mail(n, title, sender="李老师 <li@uni.edu>"):
     return Item(f"<{n}@x>", sender, title, "正文开头", 1_700_000_000)
 
 
-URGENT = lambda q, state: 0.9 if "作业" in state["subject"] else 0.1   # noqa: E731
-BY_SUBJECT = lambda q, state: "study_work" if "作业" in state["subject"] else "promotion"   # noqa: E731
-
-
 def test_first_run_only_sets_the_starting_point(conn, cfg):
-    run = jobs.inbox_job(FakeConnector([mail(1, "旧邮件")]), triage=True, threshold=0.6)
+    run = jobs.inbox_job(FakeConnector([mail(1, "旧邮件")]), triage=True)
     ctx = ctx_for(conn, cfg)
     assert run(ctx) == "已接入，从现在起留意新消息"
     assert ctx.cursor == "v:0" and texts(conn) == []
 
 
 def test_only_mail_that_needs_attention_is_surfaced(conn, cfg, no_desktop_notifications):
-    backend = Scripted(needs_attention=URGENT, needs_now=URGENT, category=BY_SUBJECT)
+    backend = Scripted()
+    fake = FakeLLM(facts=[{"decision": "now", "category": "study_work"}, {"decision": "skip", "category": "promotion"}])
     connector = FakeConnector([mail(1, "作业截止提醒"), mail(2, "双十一大促", "shop <ad@shop.com>")])
-    ctx = ctx_for(conn, cfg, backend, cursor="v:0")
-    assert jobs.inbox_job(connector, triage=True, threshold=0.6)(ctx) == "2 封新邮件：1 封立刻告诉了你，1 封广告和通知只计数"
-    assert texts(conn) == [("email", "李老师来了封信：作业截止提醒（邮箱）")]       # 没配生成式模型：说一声谁来了封什么信
+    ctx = ctx_for(conn, cfg, backend, cursor="v:0", fake=fake)
+    assert jobs.inbox_job(connector, triage=True)(ctx) == "2 封新邮件：1 封立刻告诉了你，1 封只计数"
+    assert texts(conn) == [("email", "李老师来了封信：作业截止提醒（邮箱）")]
     assert no_desktop_notifications == [("Alf · 邮箱", "李老师 <li@uni.edu>：作业截止提醒")]
     rows = conn.execute("SELECT title, attention, category, notified FROM inbox_items ORDER BY id").fetchall()
-    assert [tuple(r) for r in rows] == [("作业截止提醒", 0.9, "study_work", 1), ("双十一大促", 0.1, "promotion", 0)]
-    assert ctx.cursor == "v:2"
-    # Jev 只看到发件人、主题和正文开头
-    state, _ = backend.calls[0]
-    assert state == {"from": "李老师 <li@uni.edu>", "subject": "作业截止提醒", "body_start": "正文开头"}
+    assert [tuple(r) for r in rows] == [("作业截止提醒", None, "study_work", 1), ("双十一大促", None, "promotion", 0)]
+    assert ctx.cursor == "v:2" and backend.calls == []
+    assert [r[0] for r in conn.execute("SELECT purpose FROM model_calls ORDER BY id")] == ["inbox.assess"] * 2
 
 
 def test_same_mail_is_never_processed_twice(conn, cfg):
-    backend = Scripted(needs_attention=0.9, needs_now=0.9, category="personal")
-    run = jobs.inbox_job(FakeConnector([mail(1, "你好")]), triage=True, threshold=0.6)
-    run(ctx_for(conn, cfg, backend, cursor="v:0"))
-    assert run(ctx_for(conn, cfg, backend, cursor="v:0")) is None
-    assert len(texts(conn)) == 1 and len(backend.calls) == 1
+    fake = FakeLLM(facts=[{"decision": "now"}])
+    run = jobs.inbox_job(FakeConnector([mail(1, "你好")]), triage=True)
+    run(ctx_for(conn, cfg, cursor="v:0", fake=fake))
+    assert run(ctx_for(conn, cfg, cursor="v:0", fake=fake)) is None
+    assert len(texts(conn)) == 1 and len(fake.requests) == 1
 
 
-def test_triage_off_notifies_everything_without_calling_jev(conn, cfg):
+def test_triage_off_notifies_everything_without_judging(conn, cfg):
     backend = Scripted()
-    run = jobs.inbox_job(FakeConnector([mail(1, "双十一大促")]), triage=False, threshold=0.6)
+    run = jobs.inbox_job(FakeConnector([mail(1, "双十一大促")]), triage=False)
     run(ctx_for(conn, cfg, backend, cursor="v:0"))
     assert texts(conn) == [("email", "李老师来了封信：双十一大促（邮箱）")] and backend.calls == []
 
 
-def test_jev_failure_keeps_the_cursor_so_mail_is_retried(conn, cfg):
-    class DownAfterFirst:
-        name, n = "down", 0
+@pytest.mark.parametrize("bad", [LLMError("超时"), {"decision": "other", "category": "promotion"},
+                                  {"decision": ["skip"]}, {"category": "account_security", "urgency": 0.1}])
+def test_invalid_assessment_cannot_silently_drop_mail_or_stall_the_cursor(conn, cfg, bad):
+    run = jobs.inbox_job(FakeConnector([mail(1, "第一封"), mail(2, "第二封")]), triage=True)
+    ctx = ctx_for(conn, cfg, cursor="v:0", fake=FakeLLM(facts=[bad, {"decision": "later"}]))
+    assert run(ctx) == "2 封新邮件：1 封立刻告诉了你，1 封留到每日汇总"
+    assert ctx.cursor == "v:2" and run(ctx) is None
+    assert texts(conn) == [("email", "李老师来了封信：第一封（邮箱）")]
+    assert "未能判断" in json.loads(conn.execute("SELECT summary FROM inbox_items WHERE tier='now'").fetchone()[0])["reason"]
 
-        def system_one(self, state, questions):
-            self.n += 1
-            if self.n > 1:
-                raise DecisionError("Jev 限流了，稍后再试")
-            return Scripted(needs_attention=0.9, needs_now=0.9, category="personal").system_one(state, questions)
 
-    run = jobs.inbox_job(FakeConnector([mail(1, "第一封"), mail(2, "第二封")]), triage=True, threshold=0.6)
-    ctx = ctx_for(conn, cfg, DownAfterFirst(), cursor="v:0")
-    with pytest.raises(DecisionError):
-        run(ctx)
-    assert ctx.cursor == "v:0" and len(texts(conn)) == 1
-    # 下一轮 Jev 恢复：第一封靠去重跳过，只补第二封
-    ctx = ctx_for(conn, cfg, Scripted(needs_attention=0.9, needs_now=0.9, category="personal"), cursor="v:0")
-    assert run(ctx) == "1 封新邮件：1 封立刻告诉了你"
-    assert [t for _, t in texts(conn)] == ["李老师来了封信：第一封（邮箱）", "李老师来了封信：第二封（邮箱）"] and ctx.cursor == "v:2"
+def test_no_model_preserves_mail_and_still_respects_quiet_hours(conn, cfg):
+    run = jobs.inbox_job(FakeConnector([mail(1, "夜间邮件")]), triage=True)
+    assert run(ctx_for(conn, cfg, cursor="v:0", now=NOW.replace(hour=23))) == "1 封新邮件：1 封等早上再说"
+    assert not texts(conn)
 
 
 def test_build_jobs_follows_config(cfg):

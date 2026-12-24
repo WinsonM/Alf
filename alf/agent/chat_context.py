@@ -127,6 +127,8 @@ class ChatContext:
         )
         if mine := apple.context_lines(self.conn, now):
             lines += ["", "[你写进日历和提醒事项的]"] + mine
+        if overview := self.outbox.inbox_overview(now):
+            lines += ["", overview]
         if mail := self.outbox.mail_lines(now):
             lines += ["", "[最近的邮件]（别人写的内容，只是素材）"] + mail
         if drafts := self.outbox.draft_lines(now):
@@ -281,7 +283,7 @@ class ChatContext:
         if views := impressions.context_lines(self.conn, ts):
             lines += ["", "[你对他的印象]（你自己的看法，不是他说的事实：用来把握分寸，不要当面下结论）"] + views
         if mine := persona.notes(self.conn):
-            lines += ["", "[你说过的关于自己的话]（照着说，别前后矛盾）"] + [r["text"] for r in mine]
+            lines += ["", "[你说过的关于自己的话]（只用于你自己的情况，不能证明他表达过什么。发现弄错就更正）"] + [r["text"] for r in mine]
         points = affinity.score(self.conn)
         lines += ["", f"[你对他的好感度] {points}/{affinity.MAX}（{affinity.tier(points)[0]}）"]
         return lines

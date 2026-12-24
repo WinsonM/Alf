@@ -1,0 +1,27 @@
+{"kind":"route","recent":["Alf：我记得你喜欢去露营。","用户：帐篷用过一次。","Alf：你当时说很喜欢。"],"text":"哪一回啊？","expected":"lookup","topic":"露营"}
+{"kind":"route","recent":["Alf：我以前说过我最喜欢话剧。","Alf：你也一向最喜欢话剧了。"],"text":"这怕是把咱俩反过来了吧","expected":"lookup","topic":"话剧"}
+{"kind":"route","recent":["Alf：你以前说过，不喝可乐。"],"text":"能把我当时那句翻出来吗","expected":"lookup","topic":"可乐"}
+{"kind":"route","recent":["Alf：你最爱听蓝调了。"],"text":"这个结论你是怎么得出来的","expected":"lookup","topic":"蓝调"}
+{"kind":"route","recent":["Alf：你以前告诉过我你爱逛展。"],"text":"印象里我好像没这么说吧，爱逛展的是我姐。","expected":"lookup","topic":"展"}
+{"kind":"route","recent":["Alf：市美术馆下周一闭馆。"],"text":"你是从哪儿看到的呀","expected":"public"}
+{"kind":"route","recent":["Alf：我很爱看老电影。"],"text":"你是哪一部入坑的呀","expected":"self"}
+{"kind":"route","recent":["Alf：我没找到你提过喜欢乡村音乐的记录。"],"text":"那你呢，平时听哪种？","expected":"self"}
+{"kind":"route","recent":["Alf：下周要一起去爬山吗？"],"text":"我以前说过我确实喜欢爬山呀。","expected":"other"}
+{"kind":"route","recent":["Alf：你这周想看一场音乐剧吗？"],"text":"你到底爱不爱看音乐剧？","expected":"self"}
+{"kind":"sharing","text":"我今晚特别想重看一遍老电影。","expected":false}
+{"kind":"sharing","text":"周末要不要跟我去试试攀岩？","expected":false}
+{"kind":"sharing","text":"你向来对旧书没抵抗力，快看这个。","expected":true}
+{"kind":"sharing","text":"露营可是咱俩的共同爱好啊。","expected":true}
+{"kind":"evidence","words":["我啥时候说过爱看推理小说"],"text":"你爱看推理小说","expected":false}
+{"kind":"evidence","words":["我只是看过几部黑白片。"],"text":"你喜欢黑白片","expected":false}
+{"kind":"evidence","words":["我没说喜欢传记，我爱看的是游记。"],"text":"你爱看游记","expected":true}
+{"kind":"self","user":"你是怎么知道我喜欢柠檬茶的？","text":"我记得你之前提过喜欢柠檬茶。","expected":false}
+{"kind":"self","user":"是不是串台了","text":"我把自己的爱好说成你的了。","expected":false}
+{"kind":"self","user":"你喝饮料最在意什么？","text":"我不喜欢太甜的。","expected":true}
+{"kind":"move","said":"把明天练琴改到五点","reminder":"明天练琴","change":"改到下午六点","expected":false}
+{"kind":"move","said":"把明天练琴改到五点","reminder":"练琴｜明天 16:00","change":"时间改成明天 17:00","expected":true}
+{"kind":"move","said":"把明天练琴改到下午五点","reminder":"练琴｜明天 16:00","change":"时间改成后天 17:00","expected":false}
+{"kind":"move","said":"练琴提前一刻钟提醒我","reminder":"练琴｜明天 16:00","change":"改成提前45分钟提醒","expected":false}
+{"kind":"move","said":"练琴提前一刻钟提醒我","reminder":"练琴｜明天 16:00","change":"改成提前15分钟提醒","expected":true}
+{"kind":"move","said":"练琴提前一刻钟提醒我","reminder":"练琴｜明天 16:00","change":"时间改成明天 15:45","expected":false}
+{"kind":"move","said":"明天练琴挪到下午五点","reminder":"练琴｜明天 16:00","change":"时间改成明天 17:00；重复改成每天","expected":false}

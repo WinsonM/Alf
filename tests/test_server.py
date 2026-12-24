@@ -100,7 +100,7 @@ def test_missing_key_degrades_instead_of_crashing(cfg):
     app = create_app(cfg, UnconfiguredBackend(), recognizer=StubRecognizer(), start_heartbeat=False)
     with TestClient(app, base_url="http://127.0.0.1") as c:
         r = c.post("/api/chat", json={"text": "你好"})
-        assert r.status_code == 200 and "还没配置 Jev" in r.json()["reply"]
+        assert r.status_code == 200 and "还没配置 DeepSeek" in r.json()["reply"]
         assert c.get("/api/status").json()["backend"] == "unconfigured"
 
 
@@ -227,14 +227,14 @@ def test_setup_never_returns_secrets_and_tracks_unapplied_changes(cfg, app_env):
         view = c.get("/api/setup").json()
         mail = {f"ALF_{name}_USER": {"set": False, "value": ""} for name in ("GMAIL", "163", "QQ")}
         mail |= {f"ALF_{name}_PASSWORD": {"set": False, "length": 0} for name in ("GMAIL", "163", "QQ")}
-        assert view["env"] == {"DEEPSEEK_API_KEY": {"set": True, "length": 15}, "TYPESAFE_API_KEY": {"set": False, "length": 0},
+        assert view["env"] == {"DEEPSEEK_API_KEY": {"set": True, "length": 15},
                                "ALF_IMESSAGE_OWNER": {"set": True, "value": "+61412345678"}, **mail}
         assert "sk-secret-value" not in c.get("/api/setup").text and view["pending_restart"] is False
 
-        saved = c.post("/api/setup", json={"TYPESAFE_API_KEY": " apikey_abc ", "ALF_IMESSAGE_OWNER": "+61 400 111 222, Me@Example.com"}).json()
-        assert saved["env"]["TYPESAFE_API_KEY"] == {"set": True, "length": 10}
+        saved = c.post("/api/setup", json={"DEEPSEEK_API_KEY": " apikey_abc ", "ALF_IMESSAGE_OWNER": "+61 400 111 222, Me@Example.com"}).json()
+        assert saved["env"]["DEEPSEEK_API_KEY"] == {"set": True, "length": 10}
         assert saved["env"]["ALF_IMESSAGE_OWNER"]["value"] == "+61400111222,me@example.com" and saved["pending_restart"] is True
-        assert app_env.read_text() == "# 说明\nDEEPSEEK_API_KEY=sk-secret-value\nTYPESAFE_API_KEY=apikey_abc\nALF_IMESSAGE_OWNER=+61400111222,me@example.com\n"
+        assert app_env.read_text() == "# 说明\nDEEPSEEK_API_KEY=apikey_abc\nTYPESAFE_API_KEY=\nALF_IMESSAGE_OWNER=+61400111222,me@example.com\n"
 
         assert c.post("/api/setup", json={"ALF_IMESSAGE_OWNER": "0412 345 678"}).status_code == 422      # 没带国家码
         assert c.post("/api/setup", json={"DEEPSEEK_API_KEY": "a\nALF_IMESSAGE_OWNER=evil"}).status_code == 422
@@ -328,7 +328,7 @@ def test_setup_helpers_test_message_settings_and_doctor(cfg, tmp_path):
         assert c.post("/api/test-message").status_code == 409                       # 没接 iMessage
         assert c.post("/api/open-privacy-settings").status_code == 202 and opened == [1]
         checks = {x["key"]: x for x in c.get("/api/doctor").json()["checks"]}
-        assert checks["deepseek"]["ok"] is False and checks["owner"]["ok"] is False and checks["jev"]["ok"] is None
+        assert checks["deepseek"]["ok"] is False and checks["owner"]["ok"] is False and "jev" not in checks
         assert checks["service"]["ok"] is False                                     # 这个测试没启动心跳
 
     live = replace(cfg, imessage=IMessageConfig(owners=(OWNER,), db_path=tmp_path / "chat.db"))
@@ -368,7 +368,7 @@ def test_proactive_endpoint_reports_level_sources_and_recent_decisions(client, c
     proactive.record(conn, datetime.now(cfg.tz), "held", kind="news", message="某条新闻", why="相关", score=0.31)
     view = client.get("/api/proactive").json()
     assert view["level"] == {"key": "active", "label": "活跃", "per_day": 10, "gap_minutes": 60, "wake_minutes": 15, "threshold": 0.4}
-    assert set(view["levels"]) == {"quiet", "normal", "active", "chatty"} and view["gated_by_jev"] is False
+    assert set(view["levels"]) == {"quiet", "normal", "active", "chatty"} and view["gate_model"] == "offline"
     assert view["sources"] == {"at": 123, "state": {"days": "ok", "calendar": "没有访问日历的权限"}}
     assert [(e["outcome"], e["kind_label"], e["message"], e["score"]) for e in view["log"]] == [("held", "新闻", "某条新闻", 0.31)]
     assert client.patch("/api/prefs", json={"proactive.level": "chatty"}).status_code == 200

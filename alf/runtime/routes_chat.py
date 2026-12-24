@@ -126,7 +126,7 @@ def make_router(ctx: ServerContext) -> APIRouter:
             },
             "levels": {k: {"label": v.label, "per_day": v.per_day, "gap_minutes": v.gap} for k, v in proactive.LEVELS.items()},
             "quiet_now": prefs.in_quiet_hours(now, current),
-            "gated_by_jev": ctx.backend.name == "jev",
+            "gate_model": ctx.backend.name,
             "feedback": stats,
             "log": entries,
             "sources": {

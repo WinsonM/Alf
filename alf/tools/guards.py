@@ -20,9 +20,9 @@ def ask_guard(
     question: dict,
     floor: float,
     *,
-    default: bool = True,
+    default: bool,
 ) -> bool:
-    """统一的 Jev 门槛判断模板：调用异常时记录原因并返回给定的保守默认值。"""
+    """统一的独立模型判断模板：调用异常时记录原因并返回给定的保守默认值。"""
     setattr(ctx, "_last_guard_error", None)
     try:
         p = ctx.memory.decider.ask(purpose, state, {key: question})[key].noul
@@ -75,7 +75,7 @@ def bypasses_safeguard(ctx: ToolContext, rule: str) -> bool:
     return ask_guard(
         ctx, "chat.hardrule",
         {"proposed_instruction": rule},
-        "hard", against_safeguard_question(rule), HARD_FLOOR, default=False,
+        "hard", against_safeguard_question(rule), HARD_FLOOR, default=True,
     )
 
 

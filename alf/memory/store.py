@@ -1,9 +1,9 @@
 """Semantic memory: judged at write time, retrieved at read time.
 
 Write: new statement -> similar current facts (same category + full-text match)
-       -> Jev judges each pair (duplicate / updates / unrelated)
+       -> Flash judges each pair (duplicate / updates / unrelated)
        -> code inserts, skips, or closes outdated facts (valid_to + superseded_by).
-Read:  full-text candidates -> Jev picks the one that answers the question.
+Read:  full-text candidates -> Flash picks the one that answers the question.
 
 Three layers, all in the one `facts` table (2026-11-17):
 - core    (topic IS NULL): who the user is, people, lasting preferences, how he wants Alf to behave.
@@ -22,7 +22,7 @@ worth asking about later - an upcoming dated event, a worry, a plan, a result he
 facts with `follow_up` set (or with a date), ranked by how much they matter and how recently they came up.
 
 The stored text is always the user's own words (with relative dates made
-absolute): Jev chooses, code owns the string.
+absolute): Flash chooses, code owns the string.
 """
 from __future__ import annotations
 
@@ -40,10 +40,7 @@ DETAIL_ALWAYS = 30
 TOPIC_IN_CONTEXT = 40
 
 SAME_NOTE_FLOOR = 0.3   # below this P(same note), a "correction" is refused as an overwrite of something else
-# Replacing an old fact on the model's say-so needs more than a relation verdict. Measured 2026-11-16:
-# both Jev and DeepSeek called "绳索后拉用20kg" an update of "绳索下拉…22.5kg" (different exercises), with
-# P(same note) = 0.63, while clear-cut updates scored 0.84-0.95. Below this bar both facts are kept and
-# the user is asked.
+# Recheck each proposed replacement independently, especially similarly named exercises or courses.
 SUPERSEDE_FLOOR = 0.8
 MOMENT = "moment"         # a dated thing that happened; never part of the always-loaded layer
 FEEDBACK = "feedback"     # how the user wants Alf to talk or work; always loaded, shown under its own heading
@@ -496,12 +493,12 @@ class Memory:
         return WriteResult(self.get(new_id), "updated" if outdated else "added", outdated, maybe_same)
 
     def _same_note_score(self, old_text: str, new_text: str) -> float:
-        """P(new_text is a revision of old_text). Falls back to shared wording when no judge is available."""
+        """P(new_text is a revision of old_text). Never authorize replacing a fact without a successful review."""
         try:
             return self.decider.ask("memory.guard", {"existing_note": old_text, "proposed_text": new_text},
                                     {"same": same_note_question()})["same"].noul
         except DecisionError:
-            return 1.0 if set(tokens(old_text)) & set(tokens(new_text)) else 0.0
+            return 0.0
 
     def recall(self, question: str) -> tuple[Fact | None, float]:
         candidates = self.search(question, limit=8)
@@ -520,7 +517,7 @@ class Memory:
         """Is `text` a revision of this fact (True), or a different fact that would overwrite it (False)?
 
         Returns None when there is no such current fact. If the decider is unavailable, falls back to
-        whether the two share any wording at all: crude, but it still stops the worst overwrites.
+        keeping the original note.
         """
         old = self.conn.execute("SELECT text FROM facts WHERE id = ? AND valid_to IS NULL", (fact_id,)).fetchone()
         if not old:
@@ -528,7 +525,7 @@ class Memory:
         return self._same_note_score(old["text"], text) >= SAME_NOTE_FLOOR
 
     def revise(self, fact_id: int, text: str, *, now: int, source: str = "text",
-               episode_id: int | None = None) -> tuple[Fact, Fact] | None:
+               episode_id: int | None = None, quote: str | None = None) -> tuple[Fact, Fact] | None:
         """The user corrected a fact: store the new wording and close the old one, linked to it."""
         old = self.conn.execute("SELECT * FROM facts WHERE id = ? AND valid_to IS NULL", (fact_id,)).fetchone()
         if not old:
@@ -537,9 +534,9 @@ class Memory:
             # The corrected wording stays filed where the old one was, and stays an open loop if it was one.
             cur = self.conn.execute(
                 "INSERT INTO facts(category, text, valid_from, recorded_at, source, source_episode, topic, slot, expires_at,"
-                " follow_up, importance, touched_at, asks, scope, ours, feeling) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " follow_up, importance, touched_at, asks, scope, ours, feeling, quote) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (old["category"], text, now, now, source, episode_id, old["topic"], old["slot"], old["expires_at"],
-                 old["follow_up"], old["importance"], old["touched_at"], old["asks"], old["scope"], old["ours"], old["feeling"]))
+                 old["follow_up"], old["importance"], old["touched_at"], old["asks"], old["scope"], old["ours"], old["feeling"], quote))
             self.conn.execute("UPDATE facts SET valid_to = ?, superseded_by = ? WHERE id = ?", (now, cur.lastrowid, fact_id))
             fts.unindex(self.conn, "facts_fts", fact_id)
             self._index(cur.lastrowid)

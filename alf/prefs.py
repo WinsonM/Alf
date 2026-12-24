@@ -69,7 +69,6 @@ def defaults(cfg: Settings) -> dict:
         "reminders.default_hour": cfg.default_hour,
         "reminders.check_every": int(cfg.reminder_every),
         "email.every": int(cfg.mailboxes[0].every) if cfg.mailboxes else 300,
-        "email.threshold": cfg.mailboxes[0].notify_threshold if cfg.mailboxes else 0.6,
         "email.report": True,
         "email.report_at": "18:00",
         "calendar.alerts": True,
@@ -228,10 +227,6 @@ def validate(key: str, value):
         if not m:
             fail("时间写成 08:00 这种格式")
         return f"{int(m.group(1)):02d}:{m.group(2)}"
-    if key == "email.threshold":
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= 1:
-            fail("要在 0 和 1 之间")
-        return float(value)
     low, high = INTEGER_RANGES[key]
     if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
         fail(f"要在 {low} 和 {high} 之间")

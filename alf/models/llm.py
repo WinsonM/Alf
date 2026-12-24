@@ -7,7 +7,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Protocol
 
 import httpx
@@ -18,6 +18,10 @@ RETRYABLE = {408, 429, 500, 503, 504}
 RETRY_WAITS = (1.0, 3.0)
 
 PURPOSE_ROLES = {
+    "judge.route": "judge",
+    "judge.evidence": "judge",
+    "judge.self": "judge",
+    "judge.sharing": "judge",
     "chat": "act",
     "chat.style_review": "say",
     "proactive.think": "say",
@@ -30,6 +34,7 @@ PURPOSE_ROLES = {
     "memory.moments": "compact",
     "memory.organize": "compact",
     "skill.distill": "compact",
+    "inbox.assess": "act",
     "inbox.digest": "compact",
     "heard.days": "compact",
     "impressions.form": "compact",
@@ -397,9 +402,24 @@ def make_llm_backend(cfg: LLMConfig, client: httpx.Client | None = None, sleep=t
     return OpenAICompatBackend(cfg, client=client, sleep=sleep, disable_thinking=False)
 
 
+def judge_backend(cfg: Settings, primary=None, *, client=None, sleep=time.sleep):
+    """DeepSeek 独立判断默认使用 Flash。其他供应商保持在原有凭据和端点内。"""
+    if not cfg.llm:
+        return primary
+    model = cfg.judge_model or ("deepseek-flash" if cfg.llm.provider == "deepseek" else cfg.llm.model)
+    if primary is not None and primary.model == model and cfg.llm.thinking is not True:
+        return primary
+    target = replace(cfg.llm, model=model, thinking=False)
+    return make_llm_backend(target, client=client, sleep=sleep)
+
+
 def make_llm_routes(cfg: Settings, client: httpx.Client | None = None, sleep=time.sleep) -> dict[str, LLMBackend]:
     """根据 Settings 构建按 purpose / role 路由的辅助模型字典（如 memory.extract 独立推理模型）。"""
     routes: dict[str, LLMBackend] = {}
+    if cfg.llm and (cfg.judge_model or cfg.llm.thinking or (
+        cfg.llm.provider == "deepseek" and cfg.llm.model != "deepseek-flash"
+    )):
+        routes["judge"] = judge_backend(cfg, client=client, sleep=sleep)
     extract_cfg = getattr(cfg, "extract_llm", None)
     if extract_cfg is not None:
         routes["memory.extract"] = make_llm_backend(extract_cfg, client=client, sleep=sleep)

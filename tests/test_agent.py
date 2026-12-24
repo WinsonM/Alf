@@ -108,7 +108,7 @@ def test_jev_outage_is_reported_and_logged(make_agent, conn):
     class Down:
         name = "down"
 
-        def system_one(self, state, questions):
+        def decide(self, purpose, state, questions):
             raise DecisionError("连不上 Jev（网络或超时）")
 
     agent = make_agent(Down())

@@ -125,7 +125,7 @@ def test_remember_tool_does_not_overwrite_llm_date_with_future_absolutize(make_c
 
 def test_prompts_enforce_past_vs_future_tense_and_forbid_future_until_on_done_events():
     ext_prompt = prompts.text("memory_extract")
-    rules_prompt = prompts.text("rules")
+    rules_prompt = prompts.text("rules_memory")
     assert "严格区分过去时与将来时" in ext_prompt
     assert "2026年11月26日从悉尼回来了" in ext_prompt
     assert "已经发生、已经完结的过去事件" in ext_prompt

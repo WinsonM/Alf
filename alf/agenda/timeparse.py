@@ -1,9 +1,7 @@
 """Deterministic date/time understanding for reminders (Chinese first, basic English).
 
-Jev "reads dates as text, not as ordered quantities" and "is not a calculator"
-(TypeSafe's jev-1.13 limitations page), so every piece of date arithmetic lives
-here. The parser is tuned for recall: it finds every time expression in a message
-and resolves each one to an absolute datetime. When a message has several, Jev is
+All date arithmetic lives here. The parser finds candidate expressions and
+resolves each one to an absolute datetime. With multiple candidates the model is
 only asked which span is the reminder time; code owns the value.
 """
 from __future__ import annotations

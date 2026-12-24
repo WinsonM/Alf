@@ -5,8 +5,9 @@ from datetime import datetime
 
 from alf.companion import impressions, pacts, persona
 from alf.memory.store import was_said
-from alf.models.decide import agreed_question, disputes_question, spoke_of_question
+from alf.models.decide import agreed_question, disputes_question, noul
 from alf.text import clean
+from alf.models import judgement
 from alf.types import Changes, Turn
 from .guards import ask_guard, bypasses_safeguard, spoken_lines
 from .shared import DISPUTE_FLOOR, LOOP_FLOOR, PACT_FLOOR, ToolContext, until_timestamp
@@ -16,6 +17,8 @@ def note_about_self(ctx: ToolContext, args: dict, now: datetime, turn: Turn, epi
     text = clean(args["text"])
     if not text or len(text) > persona.NOTE_CHARS:
         return {"error": "太长了或者是空的", "hint": "一句简短的话，写成「我……」"}
+    if changes.checking_source or not judgement.self_quote(ctx.llm, turn.text, text, tool=True):
+        return {"error": "这句未能核实为你自己的自述。核对用户说过什么时不要写自述。"}
     _, is_new = persona.add_note(ctx.conn, text, episode, int(now.timestamp()))
     changes.note(f"🎭 记下了一句关于自己的话：{text}", show=False)
     return {"ok": True, "status": "added" if is_new else "duplicate", "note": "记下了，以后照这个说。不用告诉他你记了。"}
@@ -28,7 +31,7 @@ def withdraw_impression(ctx: ToolContext, args: dict, now: datetime, turn: Turn,
     if not ask_guard(
         ctx, "chat.dispute",
         {"assistant_previous_message": ctx.previous_reply(episode), "user_latest_message": turn.text},
-        "disputes", disputes_question(row["text"]), DISPUTE_FLOOR, default=True,
+        "disputes", disputes_question(row["text"]), DISPUTE_FLOOR, default=False,
     ):
         return {"error": "他这句话看起来不是在说这条印象不对，没有收回", "hint": "他只是问你怎么看他、或者在开玩笑时，不用收回"}
     quote = clean(args.get("quote"), 80)
@@ -51,7 +54,7 @@ def make_pact(ctx: ToolContext, args: dict, now: datetime, turn: Turn, episode: 
         if not ask_guard(
             ctx, "chat.pact",
             {"recent_conversation": ctx.recent_history, "user_latest_message": turn.text, "agreement": text},
-            "agreed", agreed_question(), PACT_FLOOR, default=True,
+            "agreed", agreed_question(), PACT_FLOOR, default=False,
         ):
             return {"error": "他这句话看起来还不是在跟你说定这件事，没有记",
                     "hint": "他只是随口一说、在犹豫、或者在问你，不算约定。可以问他一句要不要这么定，他点头了再记；这一轮不要说「说好了」"}
@@ -81,8 +84,9 @@ def settle_pact(ctx: ToolContext, args: dict, now: datetime, turn: Turn, episode
     if row["who"] != "alf":
         if not ask_guard(
             ctx, "chat.pact.settle",
-            {"assistant_previous_message": ctx.previous_reply(episode), "user_latest_message": turn.text, "assistant_reply": ""},
-            "spoke", spoke_of_question(row["text"]), LOOP_FLOOR, default=True,
+            {"assistant_previous_message": ctx.previous_reply(episode), "user_latest_message": turn.text,
+             "agreement": row["text"], "outcome": outcome},
+            "spoke", noul("用户本人在最新消息里明确表示给定约定达到了指定的 outcome。"), LOOP_FLOOR, default=False,
         ):
             return {"error": "他这句话看起来不是在说这条约定，没有动它", "hint": "拿不准他说的是哪件事就问一句"}
     if row["who"] == "alf" and outcome == "kept":

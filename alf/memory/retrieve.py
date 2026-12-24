@@ -223,6 +223,32 @@ def search(conn: sqlite3.Connection, kind: str, query: str, limit: int = 5, embe
     return sorted(hits.values(), key=lambda h: (-h.score, h.ref_id))[:limit]
 
 
+def user_sources(conn: sqlite3.Connection, query: str, *, before: int | None = None,
+                 limit: int = 6) -> list[sqlite3.Row]:
+    """核对出处只取本人逐条原话。排除本轮而非整段，保留他刚说过的上一句。"""
+    q = fts.query(query, content_only=True)
+    if not q:
+        return []
+    rows = conn.execute(
+        "SELECT e.id, e.text, e.created_at FROM episodes_fts JOIN episodes e ON e.id = episodes_fts.rowid "
+        "WHERE episodes_fts MATCH ? AND e.role = 'user' AND (? IS NULL OR e.id < ?) "
+        "ORDER BY bm25(episodes_fts), e.id DESC LIMIT ?", (q, before, before, limit * 3))
+    # 「动作片」不能只凭「动作」召回健身记录。普通 recall 仍有宽松的语义检索。
+    terms = {t for t in fts.tokens(query) if len(t) > 1 and t not in fts.COMMON}
+    matches = [r for r in rows if len(terms.intersection(fts.tokens(r["text"]))) >= min(2, len(terms))]
+    if before is not None:
+        # 同一段里「看过好几部」这样的省略回答没有片名，仍要能和「喜欢」区分。
+        recent = conn.execute(
+            "SELECT id, text, created_at FROM episodes WHERE role='user' AND id < ? "
+            "AND created_at >= (SELECT created_at FROM episodes WHERE id=?) - ? "
+            "ORDER BY id DESC LIMIT 5", (before, before, CHUNK_GAP))
+        nearby = [r for r in recent if has_content(r["text"], min_chars=4)]
+        matches = nearby[:2] + matches
+    # 先选最相关的几条，再按时间给核对模型，避免把旧爱好盖在后来的更正上。
+    selected = list({r["id"]: r for r in matches}.values())[:limit]
+    return sorted(selected, key=lambda r: r["id"])
+
+
 STANDOUT_MIN = 8          # 经历少于这么多条时，"比别的高出多少"算不稳，不用这道门
 STANDOUT_MARGIN = 0.2
 

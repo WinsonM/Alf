@@ -26,7 +26,7 @@ from alf.models.llm import LLM
 from alf.memory.store import MOMENT, Memory
 from alf.agenda.reminders import Reminder
 
-from .conftest import NOW, FakeLLM, Scripted
+from .conftest import NOW, FakeLLM, Scripted, route
 
 TS = int(NOW.timestamp())
 DAY = 86400
@@ -135,7 +135,8 @@ def test_the_card_rejects_an_empty_name_and_overlong_text(conn, cfg):
 
 
 def test_what_it_says_about_itself_is_kept_so_that_it_stays_consistent(make_chat, conn):
-    fake = FakeLLM([("note_about_self", {"text": "我偏爱老爵士"})], "老爵士吧，比较耐听", [("note_about_self", {"text": "我偏爱 老爵士。"})], "还是老爵士")
+    fake = FakeLLM([("note_about_self", {"text": "我偏爱老爵士"})], "老爵士吧，比较耐听", [("note_about_self", {"text": "我偏爱 老爵士。"})], "还是老爵士",
+                   judgments={"self": [{"kind": "self", "quote": "我偏爱老爵士"}, {"kind": "self", "quote": "我偏爱 老爵士。"}]})
     agent = make_chat(fake)
     assert agent.handle(Turn("你喜欢听什么歌")).text == "老爵士吧，比较耐听"       # 不出声：这是它自己的事
     agent.handle(Turn("那你最喜欢什么音乐"))
@@ -245,7 +246,7 @@ def test_no_judge_means_no_impression_and_a_quiet_day_is_not_even_looked_at(conn
     class Down:
         name = "jev"
 
-        def system_one(self, state, questions):
+        def decide(self, purpose, state, questions):
             raise DecisionError("Jev 不可用")
 
     a_day_of_talk(conn)
@@ -268,7 +269,7 @@ def formed(conn, cfg, text):
 def test_when_he_says_an_impression_is_wrong_the_program_takes_it_back_before_the_model_can_argue(make_chat, conn, cfg):
     one, other = formed(conn, cfg, "做事爱拖到最后一刻"), formed(conn, cfg, "对朋友很上心")
     backend = judge(disputes=lambda q, state: 0.9 if "拖到最后一刻" in q["instructions"] else 0.05)
-    fake = FakeLLM("行，当我没说")
+    fake = FakeLLM("行，当我没说", judgments={"route": [route(dispute=True)]})
     reply = make_chat(fake, backend).handle(Turn("我哪有拖延，那是时间太紧"))
     assert reply.text == "行，当我没说\n📝 这个印象我收回了：做事爱拖到最后一刻"
     assert "（他这句话是在说你对他的这个印象不对：「做事爱拖到最后一刻」。程序已经把它收回了。" in fake.context()
@@ -279,7 +280,7 @@ def test_when_he_says_an_impression_is_wrong_the_program_takes_it_back_before_th
     calm = judge(disputes=0.05)
     make_chat(FakeLLM("在"), calm).handle(Turn("在吗"))
     assert not any(k.startswith("disputes") for _, q in calm.calls for k in q)
-    make_chat(FakeLLM("好"), calm).handle(Turn("不对 是周四"))
+    make_chat(FakeLLM("好", judgments={"route": [route(dispute=True)]}), calm).handle(Turn("不对 是周四"))
     assert any(k.startswith("disputes") for _, q in calm.calls for k in q) and impressions.get(conn, other)["status"] == "current"
 
 
@@ -504,7 +505,8 @@ def test_saying_the_shorthand_makes_the_agreed_time_his_own(make_chat, conn):
 
 
 def test_a_taste_it_voices_is_noted_even_when_the_model_forgets_to(make_chat, conn):
-    fake = FakeLLM("我爱听老爵士，夜里放着正好", "我还是爱听老爵士")
+    fake = FakeLLM("我爱听老爵士，夜里放着正好", "我还是爱听老爵士",
+                   judgments={"route": [route(about_alf=True)] * 2, "self": [{"kind": "self", "quote": "我爱听老爵士"}, {"kind": "self", "quote": "我还是爱听老爵士"}]})
     agent = make_chat(fake)
     assert agent.handle(Turn("你喜欢什么音乐")).text == "我爱听老爵士，夜里放着正好"
     assert len(fake.chat_requests) == 1
@@ -512,7 +514,7 @@ def test_a_taste_it_voices_is_noted_even_when_the_model_forgets_to(make_chat, co
     before = len(fake.chat_requests)
     assert agent.handle(Turn("你上次说喜欢什么来着")).text == "我还是爱听老爵士" and len(fake.chat_requests) == before + 1   # 记过的不再提醒
     # 回答里没有"我喜欢"三个字，但他问的就是它的喜好：同样打回去记
-    plain = FakeLLM("冷笑话，越冷越好")
+    plain = FakeLLM("冷笑话，越冷越好", judgments={"route": [route(about_alf=True)], "self": [{"kind": "self", "quote": "冷笑话，越冷越好"}]})
     assert make_chat(plain).handle(Turn("你喜欢什么类型的笑话")).text == "冷笑话，越冷越好"
     assert len(plain.chat_requests) == 1 and len(persona.notes(conn)) == 2
 
@@ -540,7 +542,7 @@ def test_an_unprompted_message_can_follow_up_on_a_pact_and_that_counts_as_one_as
     row, _ = pacts.add(conn, "这周日前把简历改完", "user", now=TS - DAY, due_at=TS + 5 * DAY)
     fake = FakeLLM(facts=[{"send": True, "kind": "follow_up", "message": "简历动了没", "why": "周日就到期了", "pact": row["id"]}])
     current = {"proactive.enabled": True, "proactive.level": "active", "quiet.start": "22:00", "quiet.end": "08:00"}
-    ctx = JobContext(conn, cfg, NOW, Decider(Scripted(), conn), None, prefs=current, llm=LLM(fake, conn))
+    ctx = JobContext(conn, cfg, NOW, Decider(Scripted(welcome=0.85), conn), None, prefs=current, llm=LLM(fake, conn))
     assert proactive.proactive_job(ctx) == "主动说了一句（跟进）"
     situation = fake.requests[0]["messages"][1]["content"]
     assert section(situation, "[你们的约定]") == [f"约{row['id']} 他答应的：这周日前把简历改完（期限 9月27日，还有 5 天）"]

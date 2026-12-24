@@ -6,6 +6,7 @@ import pytest
 from alf.scheduler import jobs, proactive
 from alf.mcp import client as sources
 from alf.storage import timeline
+from alf.memory.store import Memory
 from alf.models.decide import Decider
 from alf.scheduler.heartbeat import JobContext, JobState, save_state
 from alf.models.llm import LLM, LLMError
@@ -20,8 +21,8 @@ PREFS = {"proactive.enabled": True, "proactive.level": "active", "quiet.start": 
          "style.preset": "friend", "style.emoji": True}
 
 
-class Jev(Scripted):
-    name = "jev"          # 只有判断后端是 Jev 时才会用它的分数卡门槛
+class FlashJudge(Scripted):
+    name = "deepseek-flash"
 
 
 def say(conn, role, text, minutes_ago, kind="chat", now=NOW):
@@ -30,7 +31,7 @@ def say(conn, role, text, minutes_ago, kind="chat", now=NOW):
 
 
 def ctx_for(conn, cfg, fake=None, backend=None, prefs=PREFS, now=NOW):
-    return JobContext(conn, cfg, now, Decider(backend or Scripted(), conn), None, prefs=dict(prefs),
+    return JobContext(conn, cfg, now, Decider(backend or Scripted(welcome=0.9), conn), None, prefs=dict(prefs),
                       llm=LLM(fake, conn) if fake else None)
 
 
@@ -91,7 +92,7 @@ def test_habits_are_read_from_the_conversation_history(conn):
 
 def test_a_worthwhile_message_is_sent_and_the_reasoning_is_recorded(conn, cfg):
     fake = FakeLLM(facts=[{"send": True, "kind": "special_day", "message": "今天冬至，记得吃顿饺子～", "why": "今天是冬至"}])
-    ctx = ctx_for(conn, cfg, fake, backend=Jev(welcome=0.82))
+    ctx = ctx_for(conn, cfg, fake, backend=FlashJudge(welcome=0.82))
     assert proactive.proactive_job(ctx) == "主动说了一句（特殊日子）"
     row = conn.execute("SELECT role, kind, text FROM episodes").fetchone()
     assert tuple(row) == ("alf", "nudge", "今天冬至，记得吃顿饺子～")
@@ -103,19 +104,79 @@ def test_a_worthwhile_message_is_sent_and_the_reasoning_is_recorded(conn, cfg):
     assert user["content"].startswith("[现在] 2026年9月22日 周二 10:00") and fake.requests[0]["tools"] is None
 
 
-def test_jev_holds_back_messages_below_the_level_threshold(conn, cfg):
+def test_flash_holds_back_messages_below_the_level_threshold(conn, cfg):
     reply = {"send": True, "kind": "news", "message": "英伟达又发新卡了", "why": "科技新闻"}
-    assert proactive.proactive_job(ctx_for(conn, cfg, FakeLLM(facts=[reply]), backend=Jev(welcome=0.35))) == "想说一句但忍住了（把握 35%，低于 40%）"
+    assert proactive.proactive_job(ctx_for(conn, cfg, FakeLLM(facts=[reply]), backend=FlashJudge(welcome=0.35))) == "想说一句但忍住了（把握 35%，低于 40%）"
     assert conn.execute("SELECT COUNT(*) FROM episodes").fetchone()[0] == 0
     assert (proactive.recent(conn)[0]["outcome"], proactive.recent(conn)[0]["score"]) == ("held", 0.35)
     # 同样的分数，"很活跃"的门槛更低，就会发
     chatty = {**PREFS, "proactive.level": "chatty"}
-    assert proactive.proactive_job(ctx_for(conn, cfg, FakeLLM(facts=[reply]), backend=Jev(welcome=0.35), prefs=chatty)) == "主动说了一句（新闻）"
+    assert proactive.proactive_job(ctx_for(conn, cfg, FakeLLM(facts=[reply]), backend=FlashJudge(welcome=0.35), prefs=chatty)) == "主动说了一句（新闻）"
 
 
-def test_jev_sees_the_message_and_the_users_habits(conn, cfg):
+def test_gate_still_runs_without_a_provider_specific_name(conn, cfg):
+    primary = Scripted(welcome=0.1)
+    fake = FakeLLM(facts=[{"send": True, "kind": "news", "message": "游戏打折了"}])
+    ctx = ctx_for(conn, cfg, fake, primary)
+    assert "忍住了" in proactive.proactive_job(ctx)
+    assert len(primary.calls) == 1 and proactive.recent(conn)[0]["score"] == 0.1
+    assert not timeline.fetch(conn)
+
+
+@pytest.mark.parametrize("ref", [{}, {"about": 1}, {"about": True}, {"pact": 123}])
+def test_old_appointment_cannot_trigger_another_interview_question(conn, cfg, ref):
+    ts = int(NOW.timestamp())
+    conn.execute("INSERT INTO facts(category, text, valid_from, recorded_at) VALUES ('moment', '昨天十一点视频面试', ?, ?)",
+                 (ts - 2 * 86400, ts - 2 * 86400))
+    say(conn, "alf", "面试聊得怎么样？", 22 * 60, "nudge")
+    say(conn, "user", "面试一般，不想再说了", 21 * 60)
+    for i in range(15):
+        say(conn, "user", "后来聊了别的", 100 - i)
+    reply = {"send": True, "kind": "follow_up", "message": "昨天那场视频聊得怎么样？", **ref}
+    fake = FakeLLM(facts=[reply])
+    assert "没有对应的可追问事项" in proactive.proactive_job(ctx_for(conn, cfg, fake))
+    assert "09-21 13:00 他：面试一般，不想再说了" in fake.requests[0]["messages"][1]["content"]
+    assert proactive.recent(conn)[0]["outcome"] == "held"
+    assert conn.execute("SELECT COUNT(*) FROM episodes WHERE kind='nudge'").fetchone()[0] == 1
+
+
+@pytest.mark.parametrize("kind", ["follow_up", "care"])
+def test_review_uses_the_outcome_even_if_the_model_ignores_the_daily_summary(conn, cfg, kind):
+    ts = int(NOW.timestamp())
+    summary = "他已经说过海边公司的面试一般，不想再聊。"
+    conn.execute("INSERT INTO memory_compactions(level,period,summary,start_at,end_at,created_at,updated_at)"
+                 " VALUES ('day','2026-09-20',?,0,0,0,0)", (summary,))
+    reply = {"send": True, "kind": kind, "message": "海边公司那场怎么样？", "why": "还没讲过"}
+    backend = FlashJudge(welcome=0.99, repeat=0.95)
+    fake = FakeLLM(facts=[reply])
+    ctx = ctx_for(conn, cfg, fake, backend)
+    memory = Memory(conn, ctx.decider, cfg.decision_threshold)
+    topic = memory.write("最近在面试", "study_work", now=ts - 4 * 86400, follow_up=True).fact
+    if kind == "follow_up":
+        reply["about"] = topic.id
+    assert "聊过" in proactive.proactive_job(ctx)
+    assert summary in fake.requests[0]["messages"][1]["content"]
+    state, questions = backend.calls[-1]
+    assert summary in "".join(state["recent_conversation"]) and "repeat" in questions
+    assert not timeline.fetch(conn) and memory.get(topic.id).asks == 0
+
+
+def test_a_closed_or_recently_discussed_loop_is_not_reopened_by_the_model(conn, cfg):
+    ts = int(NOW.timestamp())
+    ctx = ctx_for(conn, cfg, FakeLLM())
+    memory = Memory(conn, ctx.decider, cfg.decision_threshold)
+    topic = memory.write("等笔试成绩", "study_work", now=ts - 86400, follow_up=True).fact
+    reply = {"send": True, "kind": "follow_up", "message": "笔试出分了吗？", "about": topic.id}
+    memory.touch(topic.id, ts - 3600, by_user=True)
+    assert "没有对应" in proactive.proactive_job(ctx_for(conn, cfg, FakeLLM(facts=[reply])))
+    memory.settle(topic.id)
+    assert "没有对应" in proactive.proactive_job(ctx_for(conn, cfg, FakeLLM(facts=[reply]), now=NOW + timedelta(days=1)))
+    assert not timeline.fetch(conn) and memory.get(topic.id).asks == 0
+
+
+def test_flash_sees_the_message_and_the_users_habits(conn, cfg):
     say(conn, "user", "嗨", 200)
-    backend = Jev(welcome=0.9)
+    backend = FlashJudge(welcome=0.9)
     proactive.proactive_job(ctx_for(conn, cfg, FakeLLM(facts=[{"send": True, "kind": "care", "message": "忙完了吗", "why": "下午没动静"}]), backend=backend))
     state, questions = backend.calls[0]
     assert state == {"now": "2026-09-22 Tue 10:00", "message": "忙完了吗", "why_now": "下午没动静", "minutes_since_user_last_spoke": 200,
@@ -123,19 +184,20 @@ def test_jev_sees_the_message_and_the_users_habits(conn, cfg):
     assert list(questions) == ["welcome"]
 
 
-def test_without_jev_the_models_own_decision_stands_and_jev_outages_do_not_mute_alf(conn, cfg):
+def test_low_gate_score_or_outage_holds_proactive_message(conn, cfg):
     from alf.models.decide import DecisionError
 
     reply = {"send": True, "kind": "care", "message": "在忙吗", "why": "关心一下"}
-    assert proactive.proactive_job(ctx_for(conn, cfg, FakeLLM(facts=[reply]), backend=Scripted())) == "主动说了一句（关心）"
-    assert proactive.recent(conn)[0]["score"] is None
+    assert "忍住了" in proactive.proactive_job(ctx_for(conn, cfg, FakeLLM(facts=[reply]), backend=Scripted()))
+    assert proactive.recent(conn)[0]["score"] == 0.1
 
-    class JevDown(Jev):
-        def system_one(self, state, questions):
-            raise DecisionError("Jev 限流了，稍后再试")
+    class FlashJudgeDown(FlashJudge):
+        def decide(self, purpose, state, questions):
+            raise DecisionError("判断服务限流了，稍后再试")
 
     later = NOW + timedelta(hours=2)
-    assert proactive.proactive_job(ctx_for(conn, cfg, FakeLLM(facts=[reply]), backend=JevDown(), now=later)) == "主动说了一句（关心）"
+    assert "没能核实" in proactive.proactive_job(ctx_for(conn, cfg, FakeLLM(facts=[reply]), backend=FlashJudgeDown(), now=later))
+    assert not timeline.fetch(conn)
 
 
 @pytest.mark.parametrize("reply, result, outcome", [

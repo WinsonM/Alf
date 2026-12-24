@@ -153,9 +153,9 @@ def note_correction(ctx: ToolContext, args: dict, now: datetime, turn: Turn, epi
         wish = args.get("wish")
         if wish not in lessons.WISHES:
             return {"error": "没说这类信以后怎么办", "hint": "wish 填 now（立刻告诉他）、later（留到每天的汇总）或 skip（不用告诉他）"}
-        row = ctx.outbox.inbox_item(args["email_id"]) if args.get("email_id") is not None else None
+        row = ctx.outbox.inbox_header(args["email_id"]) if args.get("email_id") is not None else None
         if not row:
-            return {"error": f"没有编号 {args.get('email_id')} 的邮件", "hint": "从[最近的邮件]里选；看不出他说的是哪封就问他"}
+            return {"error": f"没有编号 {args.get('email_id')} 的邮件", "hint": "用 list_emails 核对编号，看不出他说的是哪封就问他"}
         about = f"{sender_name(row['sender'], 30)}｜{row['title'] or '（无主题）'}"
         lessons.add_example(ctx.conn, "mail", wish, about, quote, now=ts, inbox_id=row["id"], episode_id=episode)
         changes.note(f"📝 记下了：像「{about}」这类信，以后{lessons.WISHES[wish]}。")

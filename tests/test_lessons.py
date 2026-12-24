@@ -19,7 +19,7 @@ from alf.agent.offline import Quoted, Turn
 from alf.agent.chat import ChatAgent
 from alf.config import IMessageConfig
 from alf.connectors import Item
-from alf.models.decide import Decider, DecisionError, inbox_questions
+from alf.models.decide import Decider, DecisionError
 from alf.scheduler.heartbeat import JobContext
 from alf.channels.imessage import ChatDB, IMessageChannel
 from alf.models.llm import LLM
@@ -283,10 +283,10 @@ def test_the_check_is_not_even_asked_when_something_was_written_down_or_nothing_
 
 def test_without_the_judge_a_bare_word_like_later_is_not_enough_to_send_a_draft_back(make_chat):
     class Down(Scripted):
-        def system_one(self, state, questions):
+        def decide(self, purpose, state, questions):
             if "change" in questions:
                 raise DecisionError("Jev 限流了，稍后再试")
-            return super().system_one(state, questions)
+            return super().decide(purpose, state, questions)
 
     fake = FakeLLM("好，以后短着说")
     assert make_chat(fake, Down(rel="unrelated")).handle(Turn("说话再短一点")).text == "好，以后短着说"   # "以后"单凭字面分不清，不卡着回复
@@ -331,41 +331,30 @@ def test_what_he_says_about_one_email_becomes_an_example_that_triage_sees(make_c
     assert "（这句是引用回复：他长按你发的这一条消息回的——[新邮件] 「📧 CommBank 说 11 月对账单出了。（Gmail）」——这条说的是邮件 #1）" in fake.context(0)
     [example] = lessons.examples(conn, "mail")
     assert (example["verdict"], example["inbox_id"], example["said"]) == ("later", item, "这种不用马上告诉我")
-    # 下一封信分拣时：Jev 只多答一问——"和他表过态的那封是不是同一类"。是的话怎么办，由程序照他当时说的定
     december = Item("<2@x>", "CommBank <statements@cba.com.au>", "Your December statement", "正文", TS)
-    backend = Scripted(needs_attention=0.4, needs_now=0.9, category="finance", kind=0.95)
-    assert jobs.judge(ctx_for(conn, cfg, backend=backend), december) == (0.4, "finance", 0.9, "later")
-    state, questions = backend.calls[0]
-    assert state == {"from": december.sender, "subject": december.title, "body_start": "正文"}
-    assert list(questions) == ["needs_attention", "category", "needs_now", f"kind_{example['id']}"]
-    assert "The earlier email - from: CommBank <statements@cba.com.au> | subject: Your November statement is ready" in questions[f"kind_{example['id']}"]["instructions"]
-    assert {k: questions[k] for k in ("needs_attention", "category", "needs_now")} == inbox_questions()      # 原来的三问一字不改
-    # 不是同一类的信（同一家银行的扣款失败）：不受那句话影响
-    other = Scripted(needs_attention=0.9, needs_now=0.9, category="finance", kind=0.05)
-    assert jobs.judge(ctx_for(conn, cfg, backend=other), Item("<3@x>", "CommBank <alerts@cba.com.au>", "Direct debit failed", "x", TS))[3] is None
+    fake = FakeLLM(facts=[{"decision": "later", "category": "finance"}])
+    assert jobs.assess_email(ctx_for(conn, cfg, fake), december)[:2] == ("later", "finance")
+    data = json.loads(fake.extract_requests[0]["messages"][1]["content"])
+    assert data["feedback"] == [{"id": example["id"], "from": december.sender, "subject": "Your November statement is ready",
+                                 "wish": "later", "quote": "这种不用马上告诉我"}]
     # 同一封信他改了主意：改原来那个例子，不再多记一个
     fake = FakeLLM([("note_correction", {"about": "email", "email_id": item, "wish": "now", "quote": "还是马上告诉我吧"})], "行")
     make_chat(fake).handle(Turn("对账单还是马上告诉我吧"))
     assert [(r["verdict"], r["said"]) for r in lessons.examples(conn, "mail")] == [("now", "还是马上告诉我吧")]
 
 
-def test_triage_is_unchanged_until_he_has_said_something(conn, cfg):
-    backend = Scripted(needs_attention=0.4, needs_now=0.2, category="finance")
-    jobs.judge(ctx_for(conn, cfg, backend=backend), Item("<2@x>", "a <a@x>", "标题", "正文", TS))
-    state, questions = backend.calls[0]
-    assert state == {"from": "a <a@x>", "subject": "标题", "body_start": "正文"} and questions == inbox_questions()
-    rule(conn, "少发表情")                                               # 和邮件无关的要求不交给分拣
-    jobs.judge(ctx_for(conn, cfg, backend=backend), Item("<3@x>", "a <a@x>", "标题", "正文", TS))
-    assert backend.calls[1] == (state, questions)
+def test_mail_assessment_includes_only_applicable_rules(conn, cfg):
+    rule(conn, "少发表情")
+    rule(conn, "聊天别用英文", "chat")
     rule(conn, "学校的邮件都马上告诉我", "mail")
-    jobs.judge(ctx_for(conn, cfg, backend=backend), Item("<4@x>", "a <a@x>", "标题", "正文", TS))
-    assert backend.calls[2][0]["user_instructions_about_email"] == ["学校的邮件都马上告诉我"]
-    assert backend.calls[2][1] == inbox_questions(rules=True) and list(backend.calls[2][1])[-1] == "unwanted"
-    assert "The user's own standing instructions come first" in backend.calls[2][1]["needs_now"]["instructions"]
-    assert backend.calls[2][1]["needs_attention"] == questions["needs_attention"]      # "值不值得看"问的是信本身，不带规矩
+    fake = FakeLLM(facts=[{"decision": "now"}])
+    jobs.assess_email(ctx_for(conn, cfg, fake), Item("<3@x>", "a <a@x>", "标题", "正文", TS))
+    system, data = fake.requests[0]["messages"]
+    assert system["content"].endswith("- 少发表情\n- 学校的邮件都马上告诉我")
+    assert "聊天别用英文" not in str(fake.requests) and json.loads(data["content"])["feedback"] == []
 
 
-def test_his_word_about_a_kind_of_email_decides_its_tier_except_when_skipping_would_hide_something_he_must_see(conn, cfg):
+def test_mail_decision_can_distinguish_different_matters_from_the_same_sender(conn, cfg):
     statement = mail_row(conn, "CommBank <statements@cba.com.au>", "Your November statement is ready")
     strata = mail_row(conn, "Strata <office@strata.com.au>", "Notice: water shut-off")
     slides = mail_row(conn, "Canvas <n@canvas.edu.au>", "Week 12 slides uploaded")
@@ -382,19 +371,15 @@ def test_his_word_about_a_kind_of_email_decides_its_tier_except_when_skipping_wo
                     Item("<c@x>", "Canvas <n@canvas.edu.au>", "Week 13 slides uploaded", "x", TS),
                     Item("<d@x>", "Canvas <n@canvas.edu.au>", "Assignment 2 due tomorrow", "x", TS)], "v:4"
 
-    # Jev 认为每封都和"同一发件人的那封"是同一类——包括最后那封作业截止提醒（判错了）
-    same = lambda q, state: 0.9 if state["from"].split("<")[1] in q["instructions"] else 0.05   # noqa: E731
-    urgent = lambda q, state: 0.9 if "statement" in state["subject"] or "Assignment" in state["subject"] else 0.1   # noqa: E731
-    attention = lambda q, state: 0.95 if "Assignment" in state["subject"] else 0.3   # noqa: E731
-    backend = Scripted(needs_now=urgent, needs_attention=attention, category="study_work", kind=same)
-    run = jobs.inbox_job(Inbox(), triage=True, threshold=0.6)
-    assert run(ctx_for(conn, cfg, backend=backend, cursor="v:0")) == "4 封新邮件：2 封立刻告诉了你，1 封留到每日汇总，1 封广告和通知只计数"
+    fake = FakeLLM(facts=[{"decision": tier} for tier in ("later", "now", "skip", "now")])
+    run = jobs.inbox_job(Inbox(), triage=True)
+    assert run(ctx_for(conn, cfg, fake, cursor="v:0")) == "4 封新邮件：2 封立刻告诉了你，1 封留到每日汇总，1 封只计数"
+    for req in fake.requests:
+        feedback = json.loads(req["messages"][1]["content"])["feedback"]
+        assert [f["wish"] for f in feedback] == ["skip", "now", "later"]
     tiers = dict(conn.execute("SELECT title, tier FROM inbox_items WHERE external_id LIKE '<_@x>'").fetchall())
-    assert tiers == {"Your December statement is ready": "later",          # 分数说要立刻说（0.9），但他说过这类不用
-                     "Notice: lift maintenance": "now",                    # 分数说不急（0.1），但他说过这类马上告诉他
-                     "Week 13 slides uploaded": "skip",                    # 他说过这类不用告诉他
-                     "Assignment 2 due tomorrow": "now"}                   # "不用告诉我"藏不住一封明显要他处理的信：照常分档
-    assert jobs.tier_of(0.1, 0.74, "study_work", 0.6, "skip") == "later" and jobs.tier_of(0.1, 0.3, "study_work", 0.6, "skip") == "skip"
+    assert tiers == {"Your December statement is ready": "later", "Notice: lift maintenance": "now",
+                     "Week 13 slides uploaded": "skip", "Assignment 2 due tomorrow": "now"}
 
 
 @pytest.mark.parametrize("call, error", [
@@ -474,12 +459,12 @@ def test_two_alike_corrections_become_a_proposal_and_his_yes_makes_it_a_rule(mak
     assert reply.text == f"好，定了\n📝 记成了你对我的要求（说邮件时）：{RULE}（不是这个意思就跟我说）"
     [fact] = lessons.rules(conn)
     assert (fact.text, fact.scope) == (RULE, "mail")
-    # 记忆页上那两个例子收起来了（由规矩取代）；分拣时它们继续当锚点——"和那封具体的信是不是同一类"比读一句规矩稳
     assert lessons.examples(conn, "mail") == [] and lessons.open_proposals(conn, TS) == []
-    backend = Scripted(needs_attention=0.4, needs_now=0.2, category="finance", kind=0.1)
-    jobs.judge(ctx_for(conn, cfg, backend=backend), Item("<9@x>", "CommBank <s@cba.com.au>", "Your December statement", "x", TS))
-    assert backend.calls[0][0]["user_instructions_about_email"] == [RULE]
-    assert [k for k in backend.calls[0][1] if k.startswith("kind_")] == ["kind_2", "kind_1"]
+    fake = FakeLLM(facts=[{"decision": "later"}])
+    jobs.assess_email(ctx_for(conn, cfg, fake), Item("<9@x>", "CommBank <s@cba.com.au>", "Your December statement", "x", TS))
+    system, data = fake.requests[0]["messages"]
+    assert RULE in system["content"]
+    assert [ex["id"] for ex in json.loads(data["content"])["feedback"]] == [2, 1]
     # 他把这条规矩忘掉：出自它的那两个例子也不再算数
     agent.memory.forget(fact.id, now=TS)
     assert lessons.mail_wishes(conn) == [] and lessons.rules(conn) == []
@@ -562,8 +547,8 @@ def test_an_announced_email_remembers_which_message_told_him(conn, cfg):
         def fetch_new(self, cursor):
             return [Item("<1@x>", "HR <hr@corp.com>", "面试改期", "改到明天十点", TS, body="改到明天十点")], "v:1"
 
-    backend = Scripted(needs_attention=0.9, needs_now=0.9, category="study_work")
-    jobs.inbox_job(Inbox(), triage=True, threshold=0.6)(ctx_for(conn, cfg, backend=backend, cursor="v:0"))
+    fake = FakeLLM(facts=[{"decision": "now", "category": "study_work"}])
+    jobs.inbox_job(Inbox(), triage=True)(ctx_for(conn, cfg, fake, cursor="v:0"))
     [posted] = timeline.fetch(conn)
     assert conn.execute("SELECT episode_id FROM inbox_items").fetchone()[0] == posted["id"]
 

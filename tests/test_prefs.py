@@ -29,7 +29,7 @@ def test_defaults_come_from_the_config_and_saved_values_override_them(conn, cfg)
     ({"memory.auto": "yes"}, "memory.auto：要填开或关"),
     ({"reminders.default_hour": 24}, "reminders.default_hour：要在 0 和 23 之间"),
     ({"reminders.check_every": True}, "reminders.check_every：要在 5 和 300 之间"),
-    ({"email.threshold": 1.5}, "email.threshold：要在 0 和 1 之间"),
+    ({"email.threshold": 0.6}, "没有 email.threshold 这项设置"),
     ({"style.extra": "x" * 501}, "style.extra：最多 500 个字"),
     ({"no.such": 1}, "没有 no.such 这项设置"),
 ])

@@ -88,7 +88,6 @@ class EmailConfig:
     mailbox: str = "INBOX"
     every: float = 300
     triage: bool = True
-    notify_threshold: float = 0.6
     max_per_run: int = 30
     name: str = "email"
     label: str = "邮箱"
@@ -150,6 +149,7 @@ class Settings:
     emails: tuple[EmailConfig, ...] = ()
     llm: LLMConfig | None = None
     extract_llm: LLMConfig | None = None
+    judge_model: str | None = None
     imessage: IMessageConfig | None = None
     telegram: TelegramConfig | None = None
     digest_at: time | None = None
@@ -190,8 +190,7 @@ def _flag(name: str, default: bool) -> bool:
 
 
 def _mail_common() -> dict:
-    return {"every": float(os.getenv("ALF_EMAIL_EVERY", "300")), "triage": _flag("ALF_EMAIL_TRIAGE", True),
-            "notify_threshold": float(os.getenv("ALF_EMAIL_NOTIFY_THRESHOLD", "0.6"))}
+    return {"every": float(os.getenv("ALF_EMAIL_EVERY", "300")), "triage": _flag("ALF_EMAIL_TRIAGE", True)}
 
 
 def _email() -> EmailConfig | None:
@@ -331,6 +330,7 @@ def settings() -> Settings:
         emails=_emails(),
         llm=primary_llm,
         extract_llm=_extract_llm(primary_llm),
+        judge_model=(os.getenv("ALF_JUDGE_MODEL") or "").strip() or None,
         imessage=_imessage(),
         telegram=_telegram(),
         digest_at=_hhmm(os.getenv("ALF_DIGEST_AT", "21:30")),

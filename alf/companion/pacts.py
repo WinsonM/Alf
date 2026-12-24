@@ -10,7 +10,7 @@
 - 他单方面要求 Alf 怎么说话做事 → 要求（lessons）
 - 他挂在心上、没人答应过什么的事 → 惦记的事（memory 里的 open loops）
 
-只在对话里当场记，而且得是真的说好了（Jev 判断，门槛见 chat.py 的 PACT_FLOOR）；记下时附回执——之后 Alf 会拿这句话
+只在对话里当场记，而且得是真的说好了（独立判断，门槛见 chat.py 的 PACT_FLOOR）；记下时附回执——之后 Alf 会拿这句话
 来问他，记成了什么他得看得到。问他的分寸和"惦记的事"一样：今天聊过就不再提，提了两次他都没接话就不再提。
 """
 from __future__ import annotations

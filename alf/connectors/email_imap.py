@@ -215,17 +215,22 @@ def _header(msg: EmailMessage, name: str) -> str:
 
 
 def _text(msg: EmailMessage) -> str:
-    try:
-        part = msg.get_body(preferencelist=("plain", "html"))
-        if part is None:
-            return ""
-        text = part.get_content()
-        if part.get_content_type() == "text/html":
-            text = re.sub(r"(?is)<(script|style)\b.*?</\1>", " ", text)
-            text = html.unescape(re.sub(r"(?s)<[^>]+>", " ", text))
-    except Exception:   # 截断在编码中间、声明了不存在的字符集……
-        return ""
-    return " ".join(text.split())
+    # 有些 multipart/alternative 的纯文本部分只有一句占位符，真正的内容在 HTML 里。
+    for subtype in ("plain", "html"):
+        try:
+            part = msg.get_body(preferencelist=(subtype,))
+            if part is None:
+                continue
+            text = part.get_content()
+            if subtype == "html":
+                text = re.sub(r"(?is)<(script|style)\b.*?</\1>", " ", text)
+                text = html.unescape(re.sub(r"(?s)<[^>]+>", " ", text))
+            text = " ".join(text.split())
+        except Exception:   # 截断在编码中间、声明了不存在的字符集……
+            continue
+        if text and not re.fullmatch(r"no text version available for this email[.…]*", text, re.I):
+            return text
+    return ""
 
 
 def _brief(e: object) -> str:

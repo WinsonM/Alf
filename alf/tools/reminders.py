@@ -28,6 +28,8 @@ def create_reminder(ctx: ToolContext, args: dict, now: datetime, turn: Turn, epi
     if t.when <= now:
         return {"error": f"{timeparse.describe(t.when, now)} 已经过去了", "hint": "请用户换一个将来的时间"}
     if not time_has_a_source(ctx, t.when, title, turn, now):
+        if unavailable := guard_unavailable_reply(ctx, "确认提醒时间"):
+            return unavailable
         return {"error": f"{timeparse.describe(t.when, now)} 这个时间用户没有说过，也没有答应过，所以没有建提醒",
                 "hint": "不要替他定时间。他只是在说自己的打算，就正常聊；想帮他，就问一句要不要提醒、几点，等他回答了再建"}
     if parsed.recurrence and not repeat_was_said(ctx, parsed.recurrence, turn, now):
@@ -79,6 +81,7 @@ def update_reminder(ctx: ToolContext, args: dict, now: datetime, turn: Turn, epi
         return {"error": f"按这个提前量，提醒时间 {timeparse.describe(notify, now)} 已经过去了", "hint": "请用户换一个提前量"}
     change = "；".join(p for p in (
         f"时间改成{timeparse.describe(due, now)}" if due is not None else "",
+        f"重复改成{timeparse.describe_recurrence(recurrence)}" if recurrence and recurrence != r.recurrence else "",
         f"改成提前{duration(lead)}提醒" if lead else "改成准点提醒" if lead == 0 and r.lead_minutes else "",
         f"内容改成：{title}" if title else "",
     ) if p)
@@ -122,13 +125,12 @@ def time_has_a_source(ctx: ToolContext, when: datetime, title: str, turn: Turn, 
         if any(t.when == when for text in said for t in timeparse.parse(text, now, hour).times):
             return True
     except Exception:
-        log.exception("核对提醒时间的出处时出错")
-        return True
+        log.exception("解析提醒时间的出处时出错，继续核对用户原话")
     return ask_guard(
         ctx, "chat.time_said",
         {"now": timeparse.describe(now, now), "recent_conversation": ctx.recent_history,
          "user_latest_message": turn.text, "reminder": {"what": title, "when": timeparse.describe(when, now)}},
-        "said", time_said_question(), TIME_SAID_FLOOR, default=True,
+        "said", time_said_question(), TIME_SAID_FLOOR, default=False,
     )
 
 

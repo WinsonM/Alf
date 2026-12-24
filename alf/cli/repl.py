@@ -1,7 +1,6 @@
 """终端交互式会话（REPL）：文字与语音输入、待办/记忆/热词管理及模型用量统计。"""
 from __future__ import annotations
 
-import os
 import sqlite3
 import tempfile
 import time
@@ -19,7 +18,6 @@ from alf.scheduler.jobs import reminders_job
 from alf.storage import db
 from alf.types import Turn
 
-JEV_PRICE_PER_MTOK = 0.042
 ICONS = {"reminder": "🔔", "email": "📧", "briefing": "☀️", "digest": "📝", "nudge": "💬"}
 
 COMMANDS = """命令：
@@ -30,7 +28,7 @@ COMMANDS = """命令：
   /facts [all]      当前记忆；all 连同被更新掉的旧版本一起看
   /confirm <编号>   确认一条语音来源的记忆
   /vocab [add <词>] 语音识别热词（人名、课程代码…）
-  /usage            模型调用次数、延迟、token 和费用
+  /usage            模型调用次数、延迟、token 用量
   /help  /quit"""
 
 
@@ -43,13 +41,13 @@ def llm_for(cfg: Settings, offline: bool):
 def chat(cfg: Settings, offline: bool) -> int:
     conn = db.connect(cfg.db_path)
     llm_backend = llm_for(cfg, offline)
-    if not offline and llm_backend is None and not os.getenv("TYPESAFE_API_KEY"):
+    if not offline and llm_backend is None:
         print(
-            "还没有可用的模型：在 .env 里填 DEEPSEEK_API_KEY（或只填 TYPESAFE_API_KEY 用模板模式）；"
+            "还没有可用的模型：在 .env 里填 DEEPSEEK_API_KEY；"
             "也可以加 --offline 先试流程。"
         )
         return 1
-    backend = make_backend(offline, llm_backend)
+    backend = make_backend(offline, llm_backend, cfg=cfg)
     agent = make_agent(conn, cfg, backend, llm_backend)
     recognizer = asr.Recognizer(cfg.asr_model, cfg.asr_language)
 
@@ -65,8 +63,7 @@ def chat(cfg: Settings, offline: bool) -> int:
 
     mode = (
         "离线规则模式（不是真的模型）" if offline
-        else f"{llm_backend.name} · {llm_backend.model}" if llm_backend
-        else f"Jev · {os.getenv('TYPESAFE_DEFAULT_MODEL', 'jev-latest')}（模板回复）"
+        else f"{llm_backend.name} · {llm_backend.model}，判断 {backend.name}"
     )
     print(f"Alf 已启动 [{mode}]  时区 {cfg.tz.key}  数据 {cfg.db_path}\n直接打字对话，/help 看命令。")
 
@@ -171,9 +168,6 @@ def usage(conn: sqlite3.Connection) -> None:
     if not rows:
         print("还没有模型调用。")
         return
-    jev_tokens = conn.execute(
-        "SELECT COALESCE(SUM(input_tokens), 0) FROM model_calls WHERE LOWER(COALESCE(model, '')) LIKE 'jev%'"
-    ).fetchone()[0]
     total_in = sum(r["in_tokens"] for r in rows)
     total_out = sum(r["out_tokens"] for r in rows)
     print(f"{'用途':<18}{'次数':>6}{'失败':>6}{'平均ms':>9}{'最大ms':>9}{'输入tokens':>12}{'输出tokens':>12}")
@@ -183,6 +177,4 @@ def usage(conn: sqlite3.Connection) -> None:
             f"{r['max_ms']:>9}{r['in_tokens']:>12}{r['out_tokens']:>12}"
         )
     line = f"合计输入 {total_in} tokens，输出 {total_out} tokens"
-    if jev_tokens:
-        line += f"（其中 Jev 输入 {jev_tokens} tokens ≈ ${jev_tokens / 1e6 * JEV_PRICE_PER_MTOK:.6f}）"
     print(line)

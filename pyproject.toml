@@ -1,10 +1,9 @@
 [project]
 name = "alf"
 version = "0.1.0"
-description = "Personal agent: Jev decisions, local speech recognition, SQLite memory"
+description = "Personal agent: DeepSeek Flash decisions, local speech recognition, SQLite memory"
 requires-python = ">=3.11"
 dependencies = [
-    "typesafe-sdk>=0.7.1",
     "faster-whisper>=1.2",
     "sounddevice>=0.5",
     "numpy",

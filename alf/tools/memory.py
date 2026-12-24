@@ -7,9 +7,11 @@ from alf.connectors import sender_name
 from alf.media import people
 from alf.memory import compaction, hybrid, lessons, retrieve, transitions
 from alf.memory.store import FEEDBACK, MOMENT, TOPIC_IN_CONTEXT, Fact, same_wording, was_said
+from alf.models import judgement
 from alf.text import clean, json_dict
 from alf.types import Changes, Turn
 from .guards import bypasses_safeguard, guard_unavailable_reply, is_target, spoken_lines
+from .mail import READABLE_MAIL
 from .shared import ToolContext, chat_categories, memory_notes, until_timestamp
 
 
@@ -18,6 +20,11 @@ def remember(ctx: ToolContext, args: dict, now: datetime, turn: Turn, episode: i
     if not text or len(text) > 200:
         return {"error": "要记的内容是空的或者太长", "hint": "一句简短的陈述，一件事一条"}
     category = args.get("category") if args.get("category") in chat_categories() else "other"
+    quote = clean(args.get("quote"), 120)
+    if category == "preference":
+        quote = judgement.evidence(ctx.llm, text, [turn.text], mode="preference").quote
+        if not quote:
+            return {"error": "他的原话没有明确支持这项喜好，别把反问、看过或你的偏好记成他的。"}
     unsure = turn.source == "voice" and (turn.asr_confidence or 0) < ctx.cfg.asr_low_confidence
     if category == FEEDBACK and bypasses_safeguard(ctx, text):
         return {
@@ -28,7 +35,6 @@ def remember(ctx: ToolContext, args: dict, now: datetime, turn: Turn, episode: i
     flat = category in (MOMENT, FEEDBACK)
     topic = None if flat else clean(args.get("topic")) or None
     expires, until_note = (None, None) if flat else until_timestamp(args.get("until"), now, ctx.prefs["reminders.default_hour"])
-    quote = clean(args.get("quote"), 120)
     spoken = spoken_lines(ctx, turn)
     feeling = clean(args.get("feeling"), 40)
     res = ctx.memory.write(
@@ -82,11 +88,18 @@ def recall(ctx: ToolContext, args: dict, now: datetime, turn: Turn, episode: int
     query = clean(args["query"])
     if not query:
         return {"error": "没说要查什么"}
-    tz, embedder = now.tzinfo, ctx.embedder()
+    tz = now.tzinfo
 
     def day(ts: int) -> str:
         return f"{datetime.fromtimestamp(ts, tz):%Y年%-m月%-d日}"
 
+    if args.get("user_words_only") is True:
+        rows = retrieve.user_sources(ctx.conn, query, before=episode)
+        return {"ok": True, "said_before": [
+            {"date": day(r["created_at"]), "he_said": r["text"][:240]} for r in rows
+        ], "note": "仅为候选原话，可能不相关。核对说话人、语义和否定，不能把提问或转述当确认。"}
+
+    embedder = ctx.embedder()
     found: dict[int, Fact] = {f.id: f for f in ctx.memory.shared_for_query(query)}
     for name, _, _ in ctx.memory.topics():
         if same_wording(name, query) or name in query:
@@ -108,7 +121,7 @@ def recall(ctx: ToolContext, args: dict, now: datetime, turn: Turn, episode: int
                 domain_matches.append(dm)
         if len(said) < 3:
             existing_said = {s["he_said"] for s in said}
-            for item in hybrid.search_jsonl_logs(mem_dir, query, limit=3, exclude_ids={episode}):
+            for item in hybrid.search_jsonl_logs(mem_dir, query, limit=3, exclude_ids={episode}, role="user"):
                 txt = str(item.get("text") or "")[:300]
                 if txt and txt not in existing_said:
                     ts_val = int(item.get("ts") or now.timestamp())
@@ -118,11 +131,11 @@ def recall(ctx: ToolContext, args: dict, now: datetime, turn: Turn, episode: int
                         break
     mails = []
     for hit in retrieve.search(ctx.conn, "mail", query, limit=4, embedder=embedder):
-        r = ctx.conn.execute("SELECT * FROM inbox_items WHERE id = ?", (hit.ref_id,)).fetchone()
+        r = ctx.conn.execute(f"SELECT *, ({READABLE_MAIL}) AS readable FROM inbox_items WHERE id = ?", (hit.ref_id,)).fetchone()
         mails.append({
             "id": r["id"], "from": sender_name(r["sender"] or "", 30), "subject": r["title"] or "（无主题）",
             **({"gist": g} if (g := json_dict(r["summary"]).get("gist")) else {}),
-            "received": day(r["created_at"]), "readable": bool(r["notified"]),
+            "received": day(r["created_at"]), "readable": bool(r["readable"]),
         })
     heard, events = [], []
     if ctx.prefs.get("hearing.enabled", True):
@@ -178,7 +191,13 @@ def update_memory(ctx: ToolContext, args: dict, now: datetime, turn: Turn, episo
     if not same:
         return {"error": f"#{args['id']} 记的是另一件事，不能用这条内容覆盖它",
                 "hint": "update_memory 只用来改正同一件事。这是一件新的事的话，用 remember 存。"}
-    revised = ctx.memory.revise(int(args["id"]), text, now=int(now.timestamp()), source=turn.source, episode_id=episode)
+    quote = None
+    if ctx.memory.get(int(args["id"])).category == "preference":
+        quote = judgement.evidence(ctx.llm, text, [turn.text], mode="preference").quote
+        if not quote:
+            return {"error": "他的原话不足以确认修改后的喜好，保持原记录。"}
+    revised = ctx.memory.revise(int(args["id"]), text, now=int(now.timestamp()), source=turn.source,
+                                episode_id=episode, quote=quote)
     if not revised:
         return missing
     old, new = revised

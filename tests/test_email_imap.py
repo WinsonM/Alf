@@ -177,6 +177,14 @@ def test_large_attachment_is_not_downloaded_but_text_is_still_read(box):
     assert "<0.65536>" in fetch
 
 
+@pytest.mark.parametrize("plain", ["", "No text version available for this email...", "正文已经在这里"])
+def test_alternative_html_is_used_only_when_plain_part_has_no_content(plain):
+    raw = message("物业通知", "office@example.com", body=plain,
+                  html="<style>ignore</style><p>请确认 &amp; 回复</p><script>hide()</script>")
+    item = parse(raw, "test")
+    assert item.body == item.snippet == (plain if plain.startswith("正文") else "请确认 & 回复")
+
+
 def test_backlog_is_processed_in_batches(box):
     c = connector(box, max_per_run=2)
     _, cursor = c.fetch_new(None)

@@ -22,7 +22,7 @@ from .repl import chat, llm_for
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="alf", description="Alf 个人助手")
-    offline_help = "用关键词规则代替 Jev，只用来试流程（没有真正的判断能力）"
+    offline_help = "用关键词规则代替在线判断，只用来试流程（没有真正的判断能力）"
     parser.add_argument("--offline", action="store_true", help=offline_help)
     sub = parser.add_subparsers(dest="command")
     p = sub.add_parser("serve", help="启动常驻服务：聊天网页 + 心跳")
@@ -52,7 +52,7 @@ def main(argv: list[str] | None = None) -> int:
         from alf.runtime.server import serve
 
         llm_backend = llm_for(cfg, args.offline)
-        serve(cfg, make_backend(args.offline, llm_backend), args.port or cfg.web_port, llm_backend)
+        serve(cfg, make_backend(args.offline, llm_backend, cfg=cfg), args.port or cfg.web_port, llm_backend)
         return 0
     if args.command == "doctor":
         return doctor.run(cfg, send_test=args.send_test)
@@ -163,7 +163,7 @@ def organize_memory(cfg: Settings, offline: bool) -> int:
         return 1
     conn = db.connect(cfg.db_path)
     try:
-        changes = organize(conn, LLM(backend, conn), Decider(make_backend(offline, backend), conn), cfg, datetime.now(cfg.tz))
+        changes = organize(conn, LLM(backend, conn), Decider(make_backend(offline, backend, cfg=cfg), conn), cfg, datetime.now(cfg.tz))
     except LLMError as e:
         print(f"没整理成：{e}")
         return 1

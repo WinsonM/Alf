@@ -118,19 +118,19 @@ QUESTIONS = {"rel": choice({"task": "compare", "existing_note": "住在 Glebe"},
              "fact": noul("States a lasting fact.")}
 
 
-def test_generative_model_can_stand_in_for_jev_on_closed_questions(conn):
-    fake = FakeLLM(facts=[{"answers": {"rel": {"choice": "updates", "confidence": 0.9}, "fact": {"noul": 0.25}}}])
+def test_dedicated_judge_answers_choice_and_boolean_questions(conn):
+    fake = FakeLLM(facts=[{"rel": {"choice": "updates", "confidence": 0.9}, "fact": False}])
     answers = Decider(LLMDecisionBackend(fake), conn).ask("memory.relate", {"new_statement": "搬到 Newtown 了"}, QUESTIONS)
     assert (answers["rel"].choice, answers["rel"].confidence) == ("updates", 0.9)
-    assert (answers["fact"].noul, answers["fact"].confidence) == (0.25, 0.75)
+    assert (answers["fact"].noul, answers["fact"].confidence) == (0.0, 1.0)
     sent = json.loads(fake.requests[0]["messages"][1]["content"])
     assert sent == {"state": {"new_statement": "搬到 Newtown 了"}, "questions": QUESTIONS} and fake.requests[0]["json_mode"]
     assert tuple(conn.execute("SELECT purpose, model, input_tokens, ok FROM model_calls").fetchone()) == ("memory.relate", "fake-model", 100, 1)
 
 
 @pytest.mark.parametrize("raw", [
-    {"answers": {"rel": {"choice": "maybe"}, "fact": {"noul": 0.5}}},     # 选项之外的答案
-    {"answers": {"rel": {"choice": "updates"}}},                          # 漏答
+    {"rel": {"choice": "maybe", "confidence": 1}, "fact": False},     # 选项之外的答案
+    {"rel": {"choice": "updates", "confidence": 0.9}},                          # 漏答
     {"result": "?"}, "不是 JSON", LLMError("DeepSeek 限流了"),
 ])
 def test_malformed_stand_in_answers_are_refused_not_guessed(conn, raw):

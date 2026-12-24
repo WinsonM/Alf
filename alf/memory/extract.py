@@ -7,6 +7,7 @@ from datetime import datetime
 
 from alf import prompts
 from alf.agenda import place, timeparse
+from alf.models import judgement
 from alf.config import Settings
 from alf.models.decide import DecisionError, FACT_CATEGORIES
 from alf.models.llm import LLM, LLMError
@@ -123,6 +124,10 @@ def extract_from_turn(
                 log.info("没有记（对 Alf 的要求不在后台记）：%s", text)
                 continue
             category = item.get("category") if item.get("category") in EXTRACT_CATEGORIES else "other"
+            if category == "preference":
+                quote = judgement.evidence(llm, text, [turn.text], mode="preference").quote
+                if not quote:
+                    continue
             happened = category == MOMENT
             feeling = clean(item.get("feeling"), 40)
             result = memory.write(

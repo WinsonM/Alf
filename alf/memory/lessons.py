@@ -28,7 +28,7 @@ SCOPES = {"all": "哪里都管", "chat": "聊天时", "mail": "说邮件时", "p
 PARENT_SCOPES = {"briefing": "proactive", "mail_report": "mail"}
 RULE_FLOOR = 0.5          # 聊天和主动消息共用的个人规则判断门槛
 RULES_MAX = 15            # 一个地方最多带这么多条要求；超了取最新的
-EXAMPLES_SHOWN = 6        # 给模型和 Jev 看的例子，每类最多这么多个（最新的）
+EXAMPLES_SHOWN = 6        # 给模型看的例子，每类最多这么多个（最新的）
 ENOUGH = 2                # 同类的例子攒到这么多个，就提议定成规矩
 PROPOSAL_DAYS = 3         # 提议放这么久没回音就作废
 ABOUT_CHARS, SAID_CHARS = 120, 80
@@ -149,11 +149,7 @@ def example_lines(conn: sqlite3.Connection, area: str) -> list[str]:
 
 
 def mail_wishes(conn: sqlite3.Connection) -> list[dict]:
-    """他表过态的以前那几封信，新的在前：例子的编号、发件人、主题、他要这类信怎么办。分拣新邮件时逐个比"是不是同一类"。
-
-    已经归纳成规矩的例子也在里面（只要那条规矩还生效）：规矩是一句自由的话，Jev 读它难免有偏差；
-    而"和那封具体的信是不是同一类"实测很稳，所以这几封信继续当锚点用。他把那条规矩忘掉了，这些例子也就不算了。
-    """
+    """交给邮件判断模型的具体例子，新的在前。归纳成规则后继续参考，忘掉规则时一并撤回。"""
     rows = conn.execute("SELECT e.* FROM examples e LEFT JOIN facts f ON f.id = e.rule_id WHERE e.area = 'mail' AND e.removed_at IS NULL"
                         " AND (e.rule_id IS NULL OR f.valid_to IS NULL) ORDER BY e.id DESC LIMIT ?", (EXAMPLES_SHOWN,)).fetchall()
     out = []
@@ -162,7 +158,7 @@ def mail_wishes(conn: sqlite3.Connection) -> list[dict]:
         sender, _, subject = r["about"].partition("｜")
         if r["verdict"] in WISHES:
             out.append({"id": r["id"], "from": mail["sender"] if mail else sender, "subject": mail["title"] if mail else subject,
-                        "wish": r["verdict"]})
+                        "wish": r["verdict"], "quote": r["said"]})
     return out
 
 

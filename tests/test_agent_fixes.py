@@ -5,7 +5,7 @@ import threading
 import time
 from datetime import timedelta
 
-from alf import prefs
+from alf import prefs, prompts
 from alf.agent import speak
 from alf.agent.chat import ChatAgent
 from alf.config import LLMConfig
@@ -44,7 +44,7 @@ def test_async_postprocess_returns_immediately_and_persists_in_background(cfg):
 
     class SlowExtractLLM(FakeLLM):
         def complete(self, messages, *, tools=None, json_mode=False, max_tokens=1024, temperature=None, presence_penalty=None):
-            if json_mode:
+            if json_mode and messages[0]["content"] == prompts.text("memory_extract"):
                 entered.set()
                 gate.wait(timeout=3.0)
             return super().complete(
@@ -102,10 +102,10 @@ def test_write_guards_fail_closed_with_clear_error_when_decider_unavailable(make
     guard_keys = {"asked", "move", "target"}
 
     class GuardOutageBackend(Scripted):
-        def system_one(self, state, questions):
+        def decide(self, purpose, state, questions):
             if guard_keys & set(questions):
                 raise DecisionError("Jev 服务连接超时")
-            return super().system_one(state, questions)
+            return super().decide(purpose, state, questions)
 
     fake = FakeLLM(
         [("cancel_reminder", {"id": 1})],

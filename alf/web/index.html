@@ -332,7 +332,7 @@
     <div id="settingsRoot">
     <div class="panel glass">
       <h2>账号</h2>
-      <button class="navrow" data-sub="connect"><span class="name">连接</span><small id="sumConnect">DeepSeek、Jev、iMessage 地址</small></button>
+      <button class="navrow" data-sub="connect"><span class="name">连接</span><small id="sumConnect">DeepSeek、iMessage 地址</small></button>
       <button class="navrow" data-sub="mail"><span class="name">邮箱</span><small id="sumMail">让它替你看信、起草回信</small></button>
     </div>
 
@@ -356,7 +356,7 @@
         <div class="control"><input id="styleName" type="text" maxlength="20" style="width:150px"></div></div>
       <div class="field"><span class="name">用表情符号</span><small>关掉后回复里不出现 😄 这类符号</small>
         <div class="control"><button class="switch" role="switch" data-pref="style.emoji" aria-label="用表情符号"></button></div></div>
-      <div class="field"><span class="name">复核说话语气</span><small>对聊天回复额外检查一次人设，可能增加等待时间</small>
+      <div class="field"><span class="name">复核说话语气</span><small>核对记忆出处和认错时自动复核。开启后普通聊天也复核，可能增加等待时间</small>
         <div class="control"><button class="switch" role="switch" data-pref="style.review" aria-label="复核说话语气"></button></div></div>
       <div class="field stack"><label for="styleExtra">额外要求</label><small>用你自己的话写，比如"别老追问我""提醒时带上地点"。</small>
         <textarea id="styleExtra" class="box" maxlength="500"></textarea></div>
@@ -382,7 +382,7 @@
         <div class="control"><input type="time" data-pref-time="briefing.at" aria-label="早报时间"><button class="switch" role="switch" data-pref="briefing.enabled" aria-label="每天早报"></button></div></div>
       <div class="field"><span class="name">每晚记忆汇总</span><small>"今天我记下了这些"，回复就能纠正；没记新东西就不发</small>
         <div class="control"><input type="time" data-pref-time="digest.at" aria-label="汇总时间"><button class="switch" role="switch" data-pref="digest.enabled" aria-label="每晚记忆汇总"></button></div></div>
-      <div class="field"><label>每天汇总没急着说的邮件</label><small>要紧的信（等回复、快截止、退信、异常登录）会立刻用一两句话告诉你；其余的攒到这个时间一起说，广告和通知只报个数</small>
+      <div class="field"><label>每天汇总没急着说的邮件</label><small>DeepSeek 结合你的近况和邮件内容决定何时说。重要但不急的信会在这个时间汇总，静默邮件只计数</small>
         <div class="control"><input type="time" data-pref-time="email.report_at" aria-label="邮件汇总时间"><button class="switch" role="switch" data-pref="email.report" aria-label="每天汇总邮件"></button></div></div>
       <button class="navrow" data-sub="reminders"><span class="name">提醒的细节</span><small id="sumReminders">多久检查一次、提前多久、要不要追问</small></button>
     </div>
@@ -420,11 +420,9 @@
       <div class="subhead"><button class="pill back" data-back>‹ 设置</button></div>
       <div class="panel glass">
         <h2>连接</h2>
-        <p class="lead">Alf 运行需要的账号和权限。改了这里的三项要重启才生效，下面的按钮会帮你重启。</p>
+        <p class="lead">Alf 运行需要的账号和权限。改了这里的两项要重启才生效，下面的按钮会帮你重启。</p>
       <div class="field stack"><label for="envDeepseek">DeepSeek key</label><small id="envDeepseekState"></small>
         <input id="envDeepseek" type="password" autocomplete="off" placeholder="粘贴新的 key 来替换；留空表示不改"></div>
-      <div class="field stack"><label for="envJev">Jev key（可选）</label><small id="envJevState"></small>
-        <input id="envJev" type="password" autocomplete="off" placeholder="粘贴新的 key 来替换；留空表示不改"></div>
       <div class="field stack"><label for="envOwner">你的 iMessage 地址</label><small>Alf 只听这个地址的话，提醒也发到这里。手机号带国家码，如 +61412345678。</small>
         <input id="envOwner" type="text" autocomplete="off" placeholder="+61412345678 或 Apple ID 邮箱"></div>
       <div id="envPending" class="notice" hidden>有改动还没生效，需要重启。</div>
@@ -441,7 +439,7 @@
       <div class="subhead"><button class="pill back" data-back>‹ 设置</button></div>
       <div class="panel glass">
         <h2>邮箱</h2>
-        <p class="lead">它每隔几分钟看一次收件箱：要你处理的信会告诉你，回信由它起草、你回「发」才发出。这里填的是邮箱给的<b>授权码 / 应用专用密码</b>，不是登录密码；改了要重启。</p>
+        <p class="lead">它每隔几分钟查一次新邮件。默认由 DeepSeek 结合个人记忆和邮件判断播报时机，分类只用于归档和查找。回信由它起草，你确认后才发出。这里填的是邮箱给的<b>授权码 / 应用专用密码</b>，不是登录密码；改了要重启。</p>
       <div class="field stack"><label for="mailGmailUser">Gmail</label><small id="mailGmailState">Google 账号 → 安全性 → 两步验证 → 应用专用密码</small>
         <div class="pair"><input id="mailGmailUser" type="email" autocomplete="off" placeholder="you@gmail.com"><input id="mailGmailPass" type="password" autocomplete="off" placeholder="应用专用密码；留空表示不改"></div></div>
       <div class="field stack"><label for="mail163User">163 邮箱</label><small id="mail163State">网页版 设置 → POP3/SMTP/IMAP → 开启 IMAP/SMTP 服务，拿到授权码</small>
@@ -475,7 +473,7 @@
       <div class="subhead"><button class="pill back" data-back>‹ 设置</button></div>
       <div class="panel glass">
         <h2>判断记录</h2>
-        <p class="lead">先过硬规则（安静时段、每天上限、最小间隔），再由 DeepSeek 决定说什么，最后由 Jev 给「现在发合不合适」打分，过了活跃度对应的门槛才发。</p>
+        <p class="lead">先过硬规则（安静时段、每天上限、最小间隔），再由 DeepSeek 决定说什么，最后由 DeepSeek Flash 单独判断现在是否适合打扰你，过了活跃度对应的门槛才发。</p>
         <p class="lead" id="feedbackLine">对 Alf 主动发的消息长按点 👎（或回一句"没用"）就会计入。</p>
         <h3>最近的判断</h3>
         <div id="proactiveLog"></div>
@@ -550,7 +548,7 @@ const $ = (id) => document.getElementById(id);
 const tl = $('timeline'), list = $('list'), pendingBox = $('pendingBox');
 const input = $('input'), sendBtn = $('send'), micBtn = $('mic');
 const KINDS = { reminder: ['🔔', '提醒'], email: ['📧', '新邮件'], briefing: ['☀️', '今日安排'], digest: ['📝', '今日记忆'] };
-const BRAINS = { deepseek: 'DeepSeek 对话', jev: 'Jev 决策 · 模板回复', offline: '离线规则模式（不是真的模型）', unconfigured: '还没配置模型的 key' };
+const BRAINS = { deepseek: 'DeepSeek 对话', offline: '离线规则模式（不是真的模型）', unconfigured: '还没配置模型的 key' };
 const SUGGESTIONS = ['明天下午三点提醒我交作业', '我今天有什么安排', '记住：我对花生过敏'];
 const seen = new Set();
 let cursor = 0, inflight = null, lastDay = '', busy = false, sheetTimer = null, toastTimer = null;
@@ -1185,7 +1183,7 @@ function paintLevelHint() {
   const level = proactiveNow?.levels?.[prefsNow['proactive.level']];
   if (!prefsNow['proactive.enabled']) { $('levelHint').textContent = '已关闭：只发你设的提醒和固定播报'; return; }
   $('levelHint').textContent = level ? `${level.label}：一天最多 ${level.per_day} 条，两条之间至少隔 ${level.gap_minutes} 分钟`
-    + (proactiveNow.quiet_now ? '。现在是安静时段' : '') + (proactiveNow.gated_by_jev ? '' : '。没配 Jev，不做打分把关') : '';
+    + (proactiveNow.quiet_now ? '。现在是安静时段' : '') + '。时机判断模型 ' + proactiveNow.gate_model : '';
 }
 async function loadProactive() {
   try { proactiveNow = await api('GET', '/api/proactive'); } catch (e) { return; }
@@ -1250,9 +1248,9 @@ let setupNow = null;
 function paintSetup() {
   const env = setupNow.env;
   $('envDeepseekState').textContent = env.DEEPSEEK_API_KEY.set ? `已填（${env.DEEPSEEK_API_KEY.length} 位）` : '还没填。在 platform.deepseek.com 申请';
-  $('envJevState').textContent = env.TYPESAFE_API_KEY.set ? `已填（${env.TYPESAFE_API_KEY.length} 位）。用来做快速判断` : '没填。那些快速判断会交给 DeepSeek';
+
   $('envOwner').value = env.ALF_IMESSAGE_OWNER.value || '';
-  $('envDeepseek').value = $('envJev').value = '';
+  $('envDeepseek').value = '';
   $('envPending').hidden = !setupNow.pending_restart;
   $('pythonPath').textContent = setupNow.python;
   for (const [name, id] of MAILBOXES) {
@@ -1272,7 +1270,7 @@ function paintSummaries() {
     const env = setupNow.env;
     const missing = [env.DEEPSEEK_API_KEY.set ? '' : 'DeepSeek key', env.ALF_IMESSAGE_OWNER.set ? '' : 'iMessage 地址'].filter(Boolean);
     set('sumConnect', setupNow.pending_restart ? '有改动还没生效，要重启'
-      : missing.length ? `还没填：${missing.join('、')}` : `DeepSeek${env.TYPESAFE_API_KEY.set ? '、Jev' : ''}、iMessage 地址都填好了`,
+      : missing.length ? `还没填：${missing.join('、')}` : `DeepSeek、iMessage 地址都填好了`,
       setupNow.pending_restart || missing.length);
     const boxes = MAILBOXES.filter(([name]) => env[`ALF_${name}_USER`].set && env[`ALF_${name}_PASSWORD`].set).map(([name]) => (name === 'GMAIL' ? 'Gmail' : name));
     set('sumMail', boxes.length ? `已接 ${boxes.join('、')}` : '还没接。接上之后它替你看信、起草回信');
@@ -1399,7 +1397,7 @@ async function waitForRestart() {
 $('envSave').onclick = async () => {
   const body = {};
   if ($('envDeepseek').value.trim()) body.DEEPSEEK_API_KEY = $('envDeepseek').value;
-  if ($('envJev').value.trim()) body.TYPESAFE_API_KEY = $('envJev').value;
+
   if ($('envOwner').value.trim() !== (setupNow?.env.ALF_IMESSAGE_OWNER.value || '')) body.ALF_IMESSAGE_OWNER = $('envOwner').value;
   $('envSave').disabled = true;
   try {

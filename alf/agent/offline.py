@@ -1,4 +1,4 @@
-"""模板模式（未配置生成式模型时）：由 Jev 路由意图，代码直接构造回复。"""
+"""离线流程测试与缺少配置时的模板回复。"""
 from __future__ import annotations
 
 import re

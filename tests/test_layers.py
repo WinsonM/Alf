@@ -273,7 +273,7 @@ def test_points_stop_at_a_hundred_and_a_judge_outage_changes_nothing(conn, make_
     class Down:
         name = "down"
 
-        def system_one(self, state, questions):
+        def decide(self, purpose, state, questions):
             raise DecisionError("unreachable")
 
     make_chat(FakeLLM("嗯"), backend=Down()).handle(Turn("今天去蓝山徒步了"))
@@ -397,7 +397,7 @@ def test_alfs_own_earlier_words_are_not_a_source_unless_he_agreed(make_chat, con
     assert agent.reminders.pending() == []
 
 
-def test_a_time_the_program_cannot_read_is_settled_by_the_judge_and_an_outage_lets_it_through(make_chat):
+def test_a_time_the_program_cannot_read_needs_a_successful_judgement(make_chat):
     fake = FakeLLM([("create_reminder", {"title": "submit report", "time_text": "明天下午三点"})], "ok, 3pm tomorrow")
     agent = make_chat(fake, backend=refuses(0.98))                             # "tmr 3pm" 程序读不懂，Jev 认得
     assert agent.handle(Turn("tmr 3pm remind me to submit the report")).text == "ok, 3pm tomorrow\n⏰ submit report｜明天 9月23日（周三）15:00"
@@ -405,13 +405,13 @@ def test_a_time_the_program_cannot_read_is_settled_by_the_judge_and_an_outage_le
     class Down:
         name = "down"
 
-        def system_one(self, state, questions):
+        def decide(self, purpose, state, questions):
             raise DecisionError("unreachable")
 
     fake = FakeLLM([("create_reminder", {"title": "call mum", "time_text": "明天下午四点"})], "ok")
     agent = make_chat(fake, backend=Down())
     agent.handle(Turn("tmr 4pm remind me to call mum"))
-    assert len(agent.reminders.pending()) == 2                                 # 又建成一条。判断不了时放行：回执上写着时间，他看得到
+    assert len(agent.reminders.pending()) == 1  # 没能核实第二个时间，保留原有提醒。
 
 
 def test_times_from_a_picture_or_the_calendar_count_as_sources(make_chat, conn, tmp_path):

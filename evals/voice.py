@@ -1,4 +1,4 @@
-"""对话评测：一句话进来，它办了什么、回了什么。真的调用 DeepSeek 和 Jev（要 .env 里的两把 key）。
+"""对话评测：一句话进来，它办了什么、回了什么。真的调用 DeepSeek 及独立 Flash 判断。
 
     uv run python -m evals.voice                 # 全部场景，各跑一遍
     uv run python -m evals.voice --reps 2 --show # 每个场景两遍，把回复打出来
@@ -31,8 +31,8 @@ from alf import prefs
 from alf.agent.chat import ChatAgent
 from alf.companion import pacts
 from alf.config import load_dotenv, settings
-from alf.models.decide import Decider, JevBackend
-from alf.models.llm import LLM, make_llm_backend
+from alf.models.decide import Decider, make_backend
+from alf.models.llm import LLM, make_llm_backend, make_llm_routes
 from alf.storage import db, fts, timeline
 from alf.storage.state import JobState, save_state
 from alf.text import RECEIPT_MARKS
@@ -67,11 +67,11 @@ def load() -> list[dict]:
     return [json.loads(line) for line in CASES.read_text(encoding="utf-8").splitlines() if line.strip() and not line.startswith("//")]
 
 
-def build(case: dict, llm_backend, jev_backend, cfg):
+def build(case: dict, llm_backend, decision_backend, cfg):
     """一个内存里的库，装好起点。返回（agent，这一轮用了哪些工具的列表，发出去的消息的列表）。"""
     conn = db.connect(":memory:")
     clock = {"now": NOW}
-    agent = ChatAgent(conn, LLM(llm_backend, conn), Decider(jev_backend, conn), cfg, clock=lambda: clock["now"],
+    agent = ChatAgent(conn, LLM(llm_backend, conn, routes=make_llm_routes(cfg)), Decider(decision_backend, conn), cfg, clock=lambda: clock["now"],
                       apple_api=NoApple(), send_email=lambda *a, **k: "stub")
     prefs.save(conn, cfg, {"memory.semantic": False})     # 不装嵌入模型：这里量的不是检索
     ts = int(NOW.timestamp())
@@ -149,8 +149,8 @@ def measure(case: dict, text: str, bubbles: list[str], used: list[str], agent) -
     return {"flags": flags, "wrong": wrong, "strays": strays, "said": said, "receipts": receipts, "chars": len(said), "texting": texting}
 
 
-def run_case(case: dict, llm_backend, jev_backend, cfg) -> dict:
-    agent, used, clock = build(case, llm_backend, jev_backend, cfg)
+def run_case(case: dict, llm_backend, decision_backend, cfg) -> dict:
+    agent, used, clock = build(case, llm_backend, decision_backend, cfg)
     clock["now"] += timedelta(minutes=1)
     bubbles: list[str] = []
     started = time.monotonic()
@@ -167,7 +167,7 @@ def run_case(case: dict, llm_backend, jev_backend, cfg) -> dict:
 
 def _before_reply(conn) -> int:
     """回复发出之前调了几次生成式模型（对话本身的，不算记忆抽取）。"""
-    return conn.execute("SELECT COUNT(*) FROM model_calls WHERE purpose LIKE 'chat%' AND model NOT LIKE 'jev%'"
+    return conn.execute("SELECT COUNT(*) FROM model_calls WHERE (purpose LIKE 'chat%' OR purpose LIKE 'judge.%')"
                         " AND purpose NOT IN ('chat.afterthoughts')").fetchone()[0]
 
 
@@ -182,13 +182,14 @@ def main() -> int:
     cfg = settings()
     if not cfg.llm:
         sys.exit("DEEPSEEK_API_KEY is not set (put it in .env)")
-    llm_backend, jev_backend = make_llm_backend(cfg.llm), JevBackend()
+    llm_backend = make_llm_backend(cfg.llm)
+    decision_backend = make_backend(False, llm_backend, cfg=cfg)
     cases = [c for c in load() if args.only in c["name"] or args.only == c["kind"]]
     rows = []
     for case in cases:
         for _ in range(args.reps):
             try:
-                row = run_case(case, llm_backend, jev_backend, cfg)
+                row = run_case(case, llm_backend, decision_backend, cfg)
             except Exception as e:                      # 一个场景出错不该让整轮白跑
                 row = {"name": case["name"], "kind": case["kind"], "text": case["text"], "error": repr(e)}
             rows.append(row)

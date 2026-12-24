@@ -1,7 +1,7 @@
 """Eval runner.
 
     uv run python -m evals.run timeparse          # deterministic, no API calls, free
-    uv run python -m evals.run routing --reps 2   # calls Jev (needs TYPESAFE_API_KEY)
+    uv run python -m evals.run routing --reps 2   # calls DeepSeek Flash
     uv run python -m evals.run memory --reps 2
     uv run python -m evals.run guards             # the yes/no checks before deleting, replacing, or trusting "done"
 
@@ -14,7 +14,6 @@ from __future__ import annotations
 import argparse
 import json
 import math
-import os
 import sys
 from collections import Counter
 from datetime import datetime
@@ -23,8 +22,7 @@ from zoneinfo import ZoneInfo
 
 from alf.agenda import timeparse
 from alf.config import load_dotenv, settings
-from alf.models.decide import RELATE_TASK, RELATIONS, Decider, JevBackend, LLMDecisionBackend, OfflineBackend, choice, route_questions
-from alf.models.llm import make_llm_backend
+from alf.models.decide import RELATE_TASK, RELATIONS, Decider, make_backend, OfflineBackend, choice, route_questions
 from alf.storage import db
 
 CASES = Path(__file__).parent / "cases"
@@ -68,17 +66,13 @@ def run_timeparse(args) -> int:
 def _decider(args) -> tuple[Decider, object]:
     conn = db.connect(":memory:")
     if args.offline:
-        print("⚠ --offline: keyword rules, not Jev. Only checks the runner itself.\n")
+        print("⚠ --offline: keyword rules, not DeepSeek Flash. Only checks the runner itself.\n")
         return Decider(OfflineBackend(), conn), conn
     load_dotenv()
-    if args.backend == "deepseek":
-        cfg = settings()
-        if not cfg.llm:
-            sys.exit("DEEPSEEK_API_KEY is not set (put it in .env)")
-        return Decider(LLMDecisionBackend(make_llm_backend(cfg.llm)), conn), conn
-    if not os.getenv("TYPESAFE_API_KEY"):
-        sys.exit("TYPESAFE_API_KEY is not set (put it in .env)")
-    return Decider(JevBackend(), conn), conn
+    cfg = settings()
+    if not cfg.llm:
+        sys.exit("DEEPSEEK_API_KEY is not set (put it in .env)")
+    return Decider(make_backend(False, cfg=cfg), conn), conn
 
 
 def run_routing(args) -> int:
@@ -106,6 +100,25 @@ def run_memory(args) -> int:
     return 0
 
 
+# 评测复用在线任务名和返回字段，避免用另一种提示词测到不可比较的结果。
+GUARD_TASKS = {
+    "claim": ("chat.selfcheck", "claim"), "accepted": ("chat.selfcheck", "accepted"),
+    "target": ("chat.target", "target"), "send": ("chat.confirm_send", "go"),
+    "replace": ("memory.guard", "same"), "said": ("chat.time_said", "said"),
+    "interesting": ("chat.afterthoughts", "fun"), "annoyed": ("chat.afterthoughts", "annoyed"),
+    "spoke": ("chat.afterthoughts", "spoke_1"), "raised": ("chat.afterthoughts", "raised_1"),
+    "broke": ("chat.rules", "rule_1"), "setting": ("chat.setting", "asked"),
+    "hardrule": ("chat.hardrule", "hard"), "pact": ("chat.pact", "agreed"),
+    "pactsaid": ("chat.selfcheck", "pact"), "searched": ("chat.selfcheck", "searched"),
+    "willchange": ("chat.selfcheck", "change"), "fulfilled": ("chat.pact.fulfil", "done_1"),
+    "impression": ("impressions.check", "supported"), "label": ("impressions.check", "label"),
+    "dispute": ("chat.dispute", "disputes_1"), "heard": ("heard.check", "ok"),
+    "promise": ("heard.promise", "ok"), "move": ("chat.move", "move"),
+    "kept": ("chat.afterthoughts", "kept_p1"),
+    **{k: ("eval.archive", "q") for k in ("mailkind", "mailrule", "mailnow")},
+}
+
+
 def run_guards(args) -> int:
     """The yes/no checks that sit between the chat model and the store. For target/replace/send/said a wrong "yes" is
     the dangerous miss (the wrong thing gets deleted or overwritten, an email goes out without a clear go-ahead, or a
@@ -130,7 +143,6 @@ def run_guards(args) -> int:
         pact_said_question, raised_question, same_note_question, searched_question,
         spoke_of_question, target_question, time_said_question,
     )
-    from alf.scheduler.mail_jobs import KIND_FLOOR, UNWANTED_FLOOR
     from alf.tools.mail import SEND_FLOOR
     from alf.tools.shared import (
         DISPUTE_FLOOR, HARD_FLOOR, LOOP_FLOOR, MOVE_FLOOR,
@@ -138,6 +150,8 @@ def run_guards(args) -> int:
     )
 
     decider, conn = _decider(args)
+    # 保留旧版邮件题的历史基准，仅供对比，不参与线上邮件判断。
+    KIND_FLOOR = UNWANTED_FLOOR = 0.6
     setups = {
         "claim": (CLAIM_FLOOR, claim_question, lambda c: (
             {"user_latest_message": c["said"], "assistant_reply": c["reply"]}, f"{c['said']} / {c['reply']}")),
@@ -154,7 +168,7 @@ def run_guards(args) -> int:
              "reminder": {"what": c["what"], "when": c["when"]}}, f"{c['recent'][-1]} → {c['when']}")),
         "interesting": (INTEREST_FLOOR, interesting_question, lambda c: (
             {"assistant_previous_message": c.get("before", ""), "user_latest_message": c["said"]}, c["said"])),
-        # 邮件要不要立刻告诉他。门槛是设置里的 email.threshold，这里按默认值 0.6 考。
+        # 旧版邮件即时播报基准。
         "mailnow": (0.6, lambda: inbox_questions()["needs_now"], lambda c: (
             {"from": c["from"], "subject": c["subject"], "body_start": c["body"]}, c["subject"])),
         "annoyed": (ANNOYED_FLOOR, annoyed_question, lambda c: (
@@ -220,7 +234,8 @@ def run_guards(args) -> int:
             state, label = build(case)
             q = question(case) if case["kind"] in ("spoke", "raised", "broke", "hardrule", "mailkind", "mailrule",
                                                    "impression", "label", "dispute", "fulfilled", "heard", "promise", "kept") else question()   # 这几类的问题里带着具体内容
-            p = decider.ask(f"eval.{case['kind']}", state, {"q": q})["q"].noul
+            purpose, key = GUARD_TASKS[case["kind"]]
+            p = decider.ask(purpose, state, {key: q})[key].noul
             scores.setdefault(case["kind"], {True: [], False: []})[case["yes"]].append(p)
             if args.kind:
                 print(f"  {case['kind']:<11}{p:.2f} {'是' if case['yes'] else '否'}  {label[:80]}")
@@ -277,8 +292,8 @@ def main() -> int:
     parser.add_argument("--verbose", action="store_true", help="retrieval only: list the questions each mode missed")
     parser.add_argument("--reps", type=int, default=1, help="repeat each case to measure run-to-run variance")
     parser.add_argument("--threshold", type=float, default=0.6, help="confidence Alf needs before acting")
-    parser.add_argument("--backend", choices=["jev", "deepseek"], default="jev", help="who answers the closed questions")
-    parser.add_argument("--offline", action="store_true", help="use keyword rules instead of Jev (runner check only)")
+    parser.add_argument("--backend", choices=["deepseek"], default="deepseek", help="who answers the closed questions")
+    parser.add_argument("--offline", action="store_true", help="use keyword rules instead of DeepSeek Flash (runner check only)")
     parser.add_argument("--kind", default="", help="guards only: run just these kinds (comma-separated) and print each kind's score ranges")
     args = parser.parse_args()
     if args.suite == "retrieval":        # 不调任何远端模型：只用本机的全文索引和嵌入模型

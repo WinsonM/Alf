@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import os
 import time
 import urllib.request
 from dataclasses import asdict, dataclass
@@ -11,7 +10,6 @@ from alf.channels.imessage import ChannelError, ChatDB, imessage_account_count, 
 from alf.config import Settings
 from alf.media import voice
 from alf.memory import embed
-from alf.models.decide import DecisionError, JevBackend, noul
 from alf.models.llm import DeepSeek, LLMError, make_llm_backend
 
 TEST_MESSAGE = "这是 Alf 的测试消息，收到说明发送正常。"
@@ -50,11 +48,6 @@ def collect(cfg: Settings, status: dict | None, send_test: bool = False) -> list
             out.append(Check("deepseek", True, f"{provider_title}（{cfg.llm.model}）", f"{reply.content.strip()!r}，{time.monotonic() - started:.1f} 秒"))
         except LLMError as e:
             out.append(Check("deepseek", False, provider_title, str(e)))
-
-    if os.getenv("TYPESAFE_API_KEY"):
-        out.append(_jev())
-    else:
-        out.append(Check("jev", None, "Jev", "没填 key：快速判断也交给生成式模型（可以以后再配）"))
 
     if not cfg.imessage:
         out.append(Check(
@@ -128,17 +121,6 @@ def collect(cfg: Settings, status: dict | None, send_test: bool = False) -> list
         else "语音模型还没下载：手表传来的录音不会被听。运行 `uv run alf hear --setup` 下载（约 200 MB）",
     ))
     return out
-
-
-def _jev() -> Check:
-    try:
-        started = time.monotonic()
-        _, usage = JevBackend().system_one({"message": "ping"}, {"test": noul("The message is a short test or greeting.")})
-        return Check("jev", True, f"Jev（{usage.get('model', '?')}）", f"用来做快速判断，{time.monotonic() - started:.1f} 秒")
-    except DecisionError as e:
-        return Check("jev", False, "Jev", str(e))
-    except Exception as e:
-        return Check("jev", False, "Jev", f"{type(e).__name__}: {e}")
 
 
 def as_dicts(checks: list[Check]) -> list[dict]:

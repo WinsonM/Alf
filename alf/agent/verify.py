@@ -51,7 +51,8 @@ SEARCH_LONG = 240
 SELF_CHECK = (
     "[系统检查] 你刚写的这份草稿还没有发给用户，他没看到。草稿会让他以为{what}，但这一轮没有任何相应的工具执行成功，"
     "所以实际上什么都没改。现在二选一：该办就调用工具把事情真的办了；不该办或办不了，就重新写一条回复，"
-    "按实际情况自然地回答他那句话。不要提这次检查，不要说「说错了」「刚才」，也不要再说已经办好。"
+    "按实际情况自然地回答他那句话。不要提这次检查。仅针对这份未发出的草稿，不要说「说错了」或为它道歉。"
+    "如果错误发生在他已经看到的消息里，按你的性格认真道歉并更正。"
 )
 HONESTY_NOTE = "⚠️ 核对：到这条回复为止，{what}。"
 OFFERS = "在问他「要不要记」——他说过不要这样问：别提这一句"
@@ -101,6 +102,7 @@ def unbacked_claim(decider: Decider, text: str, turn: Turn, changes: Changes) ->
     promise = bool(PROMISE.search(text)) and not backed(("⏰", "🤝"))
     pact = bool(PACT_WORDS.search(text)) and not backed(("🤝", "⏰"))
     looked = bool(SEARCH_WORDS.search(text)) and not backed(("🔎",))
+    recalled = any(t.tool == "recall" and t.ok for t in changes.trace)
     standing = (
         bool(HENCEFORTH.search(text) or HENCEFORTH.search(turn.text) or ABOUT_MANNER.search(turn.text))
         and not backed(LANDED)
@@ -111,7 +113,8 @@ def unbacked_claim(decider: Decider, text: str, turn: Turn, changes: Changes) ->
     try:
         a = decider.ask(
             "chat.selfcheck",
-            {"user_latest_message": turn.text, "assistant_reply": text},
+            {"user_latest_message": turn.text, "assistant_reply": text,
+             **({"checked_local_chat_history": True} if looked and recalled else {})},
             {
                 "claim": claim_question(),
                 "accepted": accepted_question(),
@@ -160,7 +163,7 @@ def settle_owed(
         a = None
     undone = []
     for r in mine:
-        if (a[f"done_{r['id']}"].noul >= FULFILL_FLOOR) if a else r["id"] in declared:
+        if a and a[f"done_{r['id']}"].noul >= FULFILL_FLOOR:
             pacts.settle(conn, r["id"], "kept", int(now.timestamp()))
             changes.note(f"🤝 约定了结了（{pacts.STATUS_LABELS['kept']}）：{r['text']}")
         elif r["id"] in declared:

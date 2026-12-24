@@ -82,10 +82,10 @@ def _mark(conn: sqlite3.Connection, lines: list[sqlite3.Row], now: int) -> None:
         conn.executemany("UPDATE utterances SET digested_at = ? WHERE id = ?", [(now, r["id"]) for r in lines])
 
 
-def _support(ctx, question: dict, lines: list[str], what: str) -> float:
-    """存之前让 Jev 看一眼，返回它的把握。判断不了就当没把握——没人核对过的概括不留。"""
+def _support(ctx, question: dict, lines: list[str], what: str, *, purpose: str = "heard.check") -> float:
+    """存之前独立核实，返回它的把握。判断不了就当没把握——没人核对过的概括不留。"""
     try:
-        return ctx.decider.ask("heard.check", {"lines": lines}, {"ok": question})["ok"].noul
+        return ctx.decider.ask(purpose, {"lines": lines}, {"ok": question})["ok"].noul
     except DecisionError as e:
         log.info("没核对成，不留：%s（%s）", what, e)
         return 0.0
@@ -162,7 +162,7 @@ def digest_sitting(ctx, lines: list[sqlite3.Row]) -> tuple[int, int]:
         own = [lines[n - 1] for n in cited]
         if not text or len(text) > TEXT_CHARS or not own or mine is None or any(r["person_id"] != mine["id"] for r in own):
             continue
-        score = _support(ctx, own_promise_question(text), [clean(r["text"], LINE_CHARS) for r in own], text)
+        score = _support(ctx, own_promise_question(text), [clean(r["text"], LINE_CHARS) for r in own], text, purpose="heard.promise")
         if score < PROMISE_FLOOR:
             log.info("这条承诺没过核对（%.2f）：%s", score, text)
             continue

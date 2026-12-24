@@ -31,8 +31,6 @@ OUT_OF_CHARACTER = re.compile(
     r"|以下是(?:我)?(?:为您|为你|帮你)?(?:搜索|检索|查到|找到|整理)|综上所述|(?:参考|信息)(?:来源|资料|链接)[:：]|\*\*|\[\d+\]",
     re.I,
 )
-SELF_TASTE = re.compile(r"我(?:最|更|比较|挺|还挺|偏|也|一直|就)?(?:喜欢|爱听|爱看|爱吃|爱喝|偏爱|讨厌|不喜欢|受不了|最烦)[^，。！？!?\n]{1,14}")
-ASKED_TASTE = re.compile(r"你[^，。？?！!\n]{0,6}(?:喜欢|爱听|爱看|爱吃|爱喝|爱玩|讨厌|偏爱|最爱)")
 
 
 def name(current: dict | None) -> str:
@@ -62,18 +60,6 @@ def covered(conn: sqlite3.Connection, reply: str) -> bool:
     """这条回复说的是不是已经记着的那件关于自己的事（有两个以上的词对得上）。"""
     said = set(tokens(reply))
     return bool(said) and any(len(said & set(tokens(r["text"]))) >= 2 for r in notes(conn, limit=200))
-
-
-def new_taste(conn: sqlite3.Connection, reply: str) -> str | None:
-    """回复里一句还没记过的"我喜欢……"；没有、或者说的是已经记着的那件事，返回 None。"""
-    m = SELF_TASTE.search(reply or "")
-    if not m:
-        return None
-    return None if covered(conn, m.group(0)) else m.group(0)
-
-
-def asked_taste(text: str) -> bool:
-    return bool(ASKED_TASTE.search(text or ""))
 
 
 def breaks_character(text: str) -> str | None:
