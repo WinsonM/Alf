@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 936" width="960" height="936" role="img" aria-labelledby="t d">
   <title id="t">Alf 架构图</title>
-  <desc id="d">入口（iMessage 和手表录音、Alf.app 和网页、终端）连到这台 Mac 上常驻的 Alf 后台服务；服务内部分接入、主线（对话和心跳）、能力、存储四层；向下连模型（DeepSeek、Jev、本机的语音和嵌入模型）和外部来源（邮箱、日历和提醒事项、MCP 服务器）。</desc>
+  <desc id="d">Mac 上的 Alf 通过对话和定时心跳工作。主模型负责对话和工具请求，DeepSeek Flash 独立核对，程序执行并保存结果。语音和嵌入模型在本机运行，外部来源包括邮箱、日历、提醒事项和 MCP 服务器。</desc>
   <style>
     svg {
       --bg: #ffffff; --ink: #1f2328; --muted: #59636e; --line: #d1d9e0; --group: #f6f8fa; --box: #ffffff;
@@ -83,7 +83,7 @@
   <rect class="main" x="104" y="260" width="398" height="84" rx="10"/>
   <text x="118" y="286"><tspan class="main-t">对话</tspan><tspan class="s" dx="10">你说话时</tspan></text>
   <text class="f" x="488" y="286" text-anchor="end">agent/chat.py</text>
-  <text class="flow" x="118" y="309">先读这句话 → 要办事才调工具 → 程序执行 → 把话说出来 → 核对</text>
+  <text class="flow" x="118" y="309">按需加载细则 → 决定是否调用工具 → 核对结果 → 回复</text>
   <text class="s" x="118" y="329">办没办成由程序说了算，说「办好了」要对得上改动</text>
   <rect class="main" x="518" y="260" width="398" height="84" rx="10"/>
   <text x="532" y="286"><tspan class="main-t">心跳</tspan><tspan class="s" dx="10">没人说话时</tspan></text>
@@ -138,9 +138,9 @@
   <text class="f" x="528" y="563">websearch.py</text>
   <text class="s" x="528" y="581">单独查一次 · 再转述</text>
   <rect class="box" x="722" y="522" width="194" height="72" rx="10"/>
-  <text class="t" x="734" y="545">把关</text>
-  <text class="f" x="734" y="563">decide.py</text>
-  <text class="s" x="734" y="581">是不是 · 选哪个</text>
+  <text class="t" x="734" y="545">独立判断</text>
+  <text class="f" x="734" y="563">judgement.py · decide.py</text>
+  <text class="s" x="734" y="581">规则选择 · 出处 · 授权</text>
   <rect class="box" x="104" y="604" width="194" height="72" rx="10"/>
   <text class="t" x="116" y="627">听录音</text>
   <text class="f" x="116" y="645">hearing.py · voice.py</text>
@@ -151,7 +151,7 @@
   <text class="s" x="322" y="663">声纹 · 认人 · 起名</text>
   <rect class="box" x="516" y="604" width="194" height="72" rx="10"/>
   <text class="t" x="528" y="627">每天的事</text>
-  <text class="f" x="528" y="645">days.py</text>
+  <text class="f" x="528" y="645">heard_days.py</text>
   <text class="s" x="528" y="663">听到的话 → 今天的事</text>
   <rect class="box" x="722" y="604" width="194" height="72" rx="10"/>
   <text class="t" x="734" y="627">收录音的门</text>
@@ -161,8 +161,8 @@
   <!-- 存储 -->
   <text class="row" x="52" y="724">存储</text>
   <rect class="box" x="104" y="690" width="812" height="58" rx="10"/>
-  <text class="t" x="118" y="714">SQLite</text>
-  <text class="f" x="902" y="714" text-anchor="end">storage/db.py · data/alf.db</text>
+  <text class="t" x="118" y="714">SQLite 与本地记忆文件</text>
+  <text class="f" x="902" y="714" text-anchor="end">data/alf.db · data/memory/</text>
   <text class="s" x="118" y="734">时间线 · 记忆 · 提醒 · 约定 · 印象 · 设置和人设 · 学到的 · 邮件 · 日历快照 · 听到的话 · 模型调用记录</text>
 
   <!-- 后台服务 ↔ 模型、外部来源 -->
@@ -177,11 +177,11 @@
   <rect class="models" x="28" y="808" width="440" height="108" rx="14"/>
   <text class="models-t" x="42" y="832">模型</text>
   <rect class="box" x="42" y="844" width="130" height="58" rx="10"/>
-  <text class="t" x="54" y="868">DeepSeek</text>
-  <text class="s" x="54" y="888">听懂 · 措辞 · 上网查</text>
+  <text class="t" x="54" y="868">主模型</text>
+  <text class="s" x="54" y="888">对话 · 工具请求</text>
   <rect class="box" x="182" y="844" width="130" height="58" rx="10"/>
-  <text class="t" x="194" y="868">Jev（可选）</text>
-  <text class="s" x="194" y="888">是不是 · 选哪个</text>
+  <text class="t" x="194" y="868">DeepSeek Flash</text>
+  <text class="s" x="194" y="888">判断 · 无工具权限</text>
   <rect class="box" x="322" y="844" width="130" height="58" rx="10"/>
   <text class="t" x="334" y="868">本机模型</text>
   <text class="s" x="334" y="888">转写 · 声纹 · e5</text>
